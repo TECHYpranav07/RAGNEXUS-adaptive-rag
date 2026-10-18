@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Try importing RAGAS – gracefully degrade if unavailable
 # ---------------------------------------------------------------------------
+RAGAS_IMPORT_ERROR: Optional[str] = None
 try:
     from ragas import evaluate as ragas_evaluate
     from ragas.metrics import (
@@ -50,11 +51,12 @@ try:
 
     RAGAS_AVAILABLE = True
     logger.info("RAGAS library loaded successfully.")
-except ImportError:
+except Exception as exc:
     RAGAS_AVAILABLE = False
+    RAGAS_IMPORT_ERROR = str(exc)
     logger.warning(
-        "RAGAS library is not installed. Evaluation will return simulated "
-        "scores. Install with: pip install ragas datasets"
+        "RAGAS library is unavailable (%s). Real evaluation will be reported as unavailable.",
+        exc,
     )
 
 
@@ -138,11 +140,12 @@ def evaluate_rag(
             f"All input lists must have the same length. Got: {lengths}"
         )
 
-    # ---- Use RAGAS if available, else simulate -----------------------------
+    # ---- Use RAGAS if available, else report unavailable -------------------
     if RAGAS_AVAILABLE:
         return _evaluate_with_ragas(questions, answers, contexts, ground_truths, llm)
     else:
-        return _simulate_evaluation(questions, answers, contexts, ground_truths)
+        reason = f"RAGAS is unavailable: {RAGAS_IMPORT_ERROR or 'library not installed or dependency conflict'}"
+        return _unavailable_evaluation(questions, answers, reason=reason)
 
 
 # ===================================================================
@@ -185,8 +188,10 @@ def _evaluate_with_ragas(
     try:
         ragas_result = ragas_evaluate(**eval_kwargs)
     except Exception as exc:
-        logger.error("RAGAS evaluation failed: %s. Falling back to simulation.", exc)
-        return _simulate_evaluation(questions, answers, contexts, ground_truths)
+        logger.error("RAGAS evaluation failed: %s.", exc)
+        return _unavailable_evaluation(
+            questions, answers, reason=f"RAGAS execution failed: {exc}"
+        )
 
     # ---- Parse per-question scores -----------------------------------------
     metric_names = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
@@ -198,44 +203,37 @@ def _evaluate_with_ragas(
     for idx in range(len(questions)):
         row: Dict[str, Any] = {"question": questions[idx], "answer": answers[idx]}
         for metric_name in metric_names:
-            row[metric_name] = float(result_df[metric_name].iloc[idx])
+            val = result_df[metric_name].iloc[idx]
+            row[metric_name] = float(val) if pd.notnull(val) else None
         per_question.append(row)
 
     # ---- Aggregate means ---------------------------------------------------
-    aggregate: Dict[str, float] = {}
+    aggregate: Dict[str, Any] = {}
     for metric_name in metric_names:
-        aggregate[metric_name] = float(result_df[metric_name].mean())
+        valid_series = pd.to_numeric(result_df[metric_name], errors="coerce").dropna()
+        aggregate[metric_name] = float(valid_series.mean()) if not valid_series.empty else None
 
     return {
         "per_question": per_question,
         "aggregate": aggregate,
         "num_questions": len(questions),
         "ragas_available": True,
+        "status": "success",
     }
 
 
 # ===================================================================
-# Simulated / fallback evaluation
+# Honest unavailable evaluation (never fabricates fake scores)
 # ===================================================================
 
-def _simulate_evaluation(
+def _unavailable_evaluation(
     questions: List[str],
     answers: List[str],
-    contexts: List[List[str]],
-    ground_truths: List[str],
+    reason: str = "RAGAS is unavailable.",
 ) -> Dict[str, Any]:
-    """Return simulated scores when RAGAS is not installed.
-
-    Scores are generated deterministically from string lengths so they
-    are reproducible but **not meaningful**. A warning is included in
-    the results so callers can surface it to the user.
-    """
-
-    import hashlib
-
+    """Return explicit unavailable status without fabricating mock scores."""
     warnings.warn(
-        "RAGAS is not installed. Returning simulated evaluation scores. "
-        "Install RAGAS for real metrics: pip install ragas datasets",
+        f"{reason} Real metrics require a working RAGAS installation and LLM credentials. No mock scores are fabricated.",
         UserWarning,
         stacklevel=3,
     )
@@ -244,31 +242,28 @@ def _simulate_evaluation(
     per_question: List[Dict[str, Any]] = []
 
     for idx, question in enumerate(questions):
-        # Create a deterministic but varied score based on content hashes
-        seed_str = f"{question}{answers[idx]}{''.join(contexts[idx])}"
-        hash_val = int(hashlib.md5(seed_str.encode()).hexdigest(), 16)
-
-        row: Dict[str, Any] = {"question": question, "answer": answers[idx]}
-        for i, metric_name in enumerate(metric_names):
-            # Generate a score between 0.55 and 0.95
-            raw = ((hash_val >> (i * 8)) & 0xFF) / 255.0  # 0..1
-            row[metric_name] = round(0.55 + raw * 0.40, 4)
+        row: Dict[str, Any] = {
+            "question": question,
+            "answer": answers[idx] if idx < len(answers) else "",
+            "status": "unavailable",
+        }
+        for metric_name in metric_names:
+            row[metric_name] = None
         per_question.append(row)
 
-    # Aggregate means
-    aggregate: Dict[str, float] = {}
-    for metric_name in metric_names:
-        values = [row[metric_name] for row in per_question]
-        aggregate[metric_name] = round(sum(values) / len(values), 4)
+    aggregate: Dict[str, Any] = {metric_name: None for metric_name in metric_names}
 
     return {
         "per_question": per_question,
         "aggregate": aggregate,
         "num_questions": len(questions),
         "ragas_available": False,
+        "status": "unavailable",
+        "error_message": reason,
         "warning": (
-            "Scores are SIMULATED because RAGAS is not installed. "
-            "Install with: pip install ragas datasets"
+            f"Evaluation unavailable: {reason}. "
+            "Real metrics require a functional RAGAS install with LLM credentials. "
+            "No simulated scores were fabricated."
         ),
     }
 
@@ -296,25 +291,35 @@ def format_results_dataframe(results: Dict[str, Any]) -> pd.DataFrame:
         return pd.DataFrame()
 
     metric_names = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
+    pretty_names = {
+        "faithfulness": "Faithfulness",
+        "answer_relevancy": "Answer Relevancy",
+        "context_precision": "Context Precision",
+        "context_recall": "Context Recall",
+    }
 
     rows: List[Dict[str, Any]] = []
     for item in results["per_question"]:
-        row = {
-            "Question": item["question"][:80],  # truncate for display
-            "Faithfulness": item.get("faithfulness", 0.0),
-            "Answer Relevancy": item.get("answer_relevancy", 0.0),
-            "Context Precision": item.get("context_precision", 0.0),
-            "Context Recall": item.get("context_recall", 0.0),
-        }
+        row = {"Question": item["question"][:80]}
+        for metric in metric_names:
+            col = pretty_names[metric]
+            val = item.get(metric)
+            row[col] = round(val, 4) if isinstance(val, (int, float)) else "N/A"
         rows.append(row)
 
     df = pd.DataFrame(rows)
 
     # Append an average row
     avg_row = {"Question": "📊 Average"}
-    for col in ["Faithfulness", "Answer Relevancy", "Context Precision", "Context Recall"]:
-        avg_row[col] = round(df[col].mean(), 4)
+    for metric in metric_names:
+        col = pretty_names[metric]
+        valid_vals = pd.to_numeric(df[col], errors="coerce").dropna()
+        if not valid_vals.empty:
+            avg_row[col] = round(float(valid_vals.mean()), 4)
+        else:
+            avg_row[col] = "N/A"
 
     df = pd.concat([df, pd.DataFrame([avg_row])], ignore_index=True)
 
     return df
+
