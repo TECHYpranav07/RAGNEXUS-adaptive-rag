@@ -24,6 +24,7 @@ from config.settings import (
 from ingestion.file_parser import parse_file
 from ingestion.text_cleaner import clean_documents
 from ingestion.chunker import create_chunks
+from ingestion.structure_extractor import extract_document_structure
 from embeddings.embedding_manager import (
     get_embedding_model,
     create_faiss_index,
@@ -32,6 +33,7 @@ from embeddings.embedding_manager import (
 )
 from retrieval.keyword_retriever import KeywordRetriever
 from retrieval.pageindex_retriever import PageIndexRetriever
+from workflow.learning_memory import default_learning_memory
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +216,8 @@ def _run_ingestion_pipeline(
 
     # ── Step 5b: Build structure-aware PageIndex retriever ───────
     progress.progress(90, text="📑 Building structure-aware PageIndex…")
-    pageindex_retriever = PageIndexRetriever(chunks)
+    structure_index = extract_document_structure(cleaned_documents, chunks)
+    pageindex_retriever = PageIndexRetriever(chunks, structure_index=structure_index)
 
     # ── Step 6: Save artefacts to session_state ─────────────────
     progress.progress(95, text="💾 Saving artefacts…")
@@ -429,6 +432,10 @@ def render_sidebar() -> Dict[str, Any]:
                 <div class="sidebar-stat-row">
                     <span class="stat-label">PageIndex</span>
                     <span class="stat-value">Ready ✅</span>
+                </div>
+                <div class="sidebar-stat-row">
+                    <span class="stat-label">Learned Memory</span>
+                    <span class="stat-value">{default_learning_memory.get_stats()['total_experiences']} entries 🧠</span>
                 </div>
                 """,
                 unsafe_allow_html=True,

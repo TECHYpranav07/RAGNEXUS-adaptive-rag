@@ -436,3 +436,77 @@ class TestRealRetrieverModules:
             assert "document" in res
             assert "score" in res
             assert "retrievers" in res
+
+    def test_keyword_retriever_punctuation_phrases_and_small_corpus(self) -> None:
+        """KeywordRetriever should strip punctuation, boost exact phrases/IDs, and handle small corpora."""
+        from retrieval.keyword_retriever import KeywordRetriever
+
+        docs = [
+            Document(page_content="Attention is all you need for sequence transduction.", metadata={"source": "p1.pdf", "page_number": 1}),
+            Document(page_content="Attention uses strict_grounding_v1 and ERR_404_NOT_FOUND codes.", metadata={"source": "p1.pdf", "page_number": 2}),
+        ]
+        retriever = KeywordRetriever(docs)
+
+        # Punctuation and stopwords should not block matching even when term appears in 100% of small corpus
+        res_punct = retriever.retrieve("What is attention?", top_k=2)
+        assert len(res_punct) == 2
+        assert [r["rank"] for r in res_punct] == [1, 2]
+
+        # Technical ID and quoted phrase boosting
+        res_id = retriever.retrieve('Find "strict_grounding_v1" and ERR_404_NOT_FOUND', top_k=2)
+        assert len(res_id) > 0
+        assert "ERR_404_NOT_FOUND" in res_id[0]["document"].page_content
+
+        # Empty corpus and empty query safeguards
+        assert KeywordRetriever([]).retrieve("anything") == []
+        assert retriever.retrieve("   ") == []
+
+    def test_semantic_retriever_bge_prefix_and_dedup(self, sample_documents: List[Document]) -> None:
+        """SemanticRetriever should add BGE instruction prefix and filter near-duplicate chunks."""
+        from types import SimpleNamespace
+        from retrieval.semantic_retriever import SemanticRetriever, _BGE_QUERY_PREFIX
+
+        dup_doc = Document(page_content="Machine learning is a subset of artificial intelligence.", metadata={"source": "dup.pdf"})
+        mock_faiss = MagicMock()
+        mock_faiss.embedding_function = SimpleNamespace(model_name="BAAI/bge-small-en-v1.5")
+        mock_faiss.index = SimpleNamespace(ntotal=5)
+        mock_faiss.similarity_search_with_score.return_value = [
+            (sample_documents[0], 0.1),
+            (dup_doc, 0.12),
+            (sample_documents[1], 0.3),
+            (sample_documents[2], 0.4),
+        ]
+
+        retriever = SemanticRetriever(mock_faiss)
+        results = retriever.retrieve("Explain machine learning", top_k=2)
+
+        called_query = mock_faiss.similarity_search_with_score.call_args[0][0]
+        assert called_query.startswith(_BGE_QUERY_PREFIX)
+        assert len(results) == 2
+        assert results[0]["document"].page_content != results[1]["document"].page_content
+        assert retriever.retrieve("   ") == []
+
+    def test_hybrid_retriever_adaptive_weights_and_missing_keyword(self, sample_documents: List[Document]) -> None:
+        """HybridRetriever should adapt RRF weights by query type and handle keyword_retriever=None."""
+        from retrieval.semantic_retriever import SemanticRetriever
+        from retrieval.keyword_retriever import KeywordRetriever
+        from retrieval.hybrid_retriever import HybridRetriever
+
+        mock_faiss = MagicMock()
+        mock_faiss.similarity_search_with_score.return_value = [
+            (sample_documents[0], 0.1),
+            (sample_documents[1], 0.4),
+        ]
+        semantic_ret = SemanticRetriever(mock_faiss)
+        keyword_ret = KeywordRetriever(sample_documents)
+
+        hybrid = HybridRetriever(semantic_retriever=semantic_ret, keyword_retriever=keyword_ret)
+        _, metrics_concept = hybrid.retrieve("Explain how deep learning works", top_k_final=2)
+        _, metrics_exact = hybrid.retrieve('Find "ERR_404_NOT_FOUND" code', top_k_final=2)
+        assert metrics_concept["semantic_weight"] > metrics_concept["keyword_weight"]
+        assert metrics_exact["keyword_weight"] > metrics_exact["semantic_weight"]
+
+        hybrid_sem_only = HybridRetriever(semantic_retriever=semantic_ret, keyword_retriever=None)
+        sem_only_results, sem_only_metrics = hybrid_sem_only.retrieve("machine learning", top_k_final=2)
+        assert len(sem_only_results) == 2
+        assert sem_only_metrics["num_keyword"] == 0

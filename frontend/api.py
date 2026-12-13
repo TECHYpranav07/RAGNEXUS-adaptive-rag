@@ -40,6 +40,7 @@ class ModelOptions(BaseModel):
 
 class Question(ModelOptions):
     question: str = Field(min_length=1, max_length=6000)
+    progress_id: UUID | None = None
 
 
 class Feedback(BaseModel):
@@ -71,6 +72,7 @@ def snapshot(workspace: Workspace) -> dict:
     return {
         "files": corpus.files if corpus else [],
         "chunks": corpus.chunk_count if corpus else 0,
+        "preview": corpus.preview if corpus else {},
         "messages": list(workspace.messages),
     }
 
@@ -148,6 +150,7 @@ def upload_documents(
             logger.exception("Document indexing failed")
             raise HTTPException(502, "Indexing failed. Check the server log for details.") from error
         workspace.corpus = corpus
+        workspace.query_progress = None
         workspace.messages.clear()
         progress("ready", {"files": len(corpus.files), "chunks": corpus.chunk_count})
         return {**snapshot(workspace), "warnings": warnings}
@@ -166,6 +169,7 @@ def clear_documents(request: Request) -> dict:
     with workspace.lock:
         workspace.corpus = None
         workspace.index_progress = None
+        workspace.query_progress = None
         workspace.messages.clear()
         return snapshot(workspace)
 
@@ -175,6 +179,7 @@ def clear_chat(request: Request) -> dict:
     workspace = workspace_for(request)
     with workspace.lock:
         workspace.messages.clear()
+        workspace.query_progress = None
         return snapshot(workspace)
 
 
@@ -188,6 +193,13 @@ def export_chat(request: Request) -> PlainTextResponse:
         )
 
 
+@router.get("/chat/progress/{progress_id}")
+def chat_progress(request: Request, response: Response, progress_id: UUID) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    current = workspace_for(request).query_progress
+    return current[1] if current and current[0] == str(progress_id) else {}
+
+
 @router.post("/chat")
 def ask(request: Request, question: Question) -> dict:
     workspace = workspace_for(request)
@@ -198,8 +210,11 @@ def ask(request: Request, question: Question) -> dict:
         corpus = require_corpus(workspace)
         llm = require_llm(question)
         started = perf_counter()
+        def progress(update):
+            workspace.query_progress = (str(question.progress_id), update)
+
         try:
-            result = corpus.answer(query, llm, include_steps=True)
+            result = corpus.answer(query, llm, include_steps=True, on_progress=progress)
         except Exception as error:
             logger.exception("Answer generation failed")
             raise HTTPException(
@@ -223,6 +238,7 @@ def ask(request: Request, question: Question) -> dict:
                     "learned": result.get("is_learned_route", False),
                     "trace": result.get("diagnostic_trace", []),
                     "path": result.get("path", []),
+                    "attempts": result.get("attempts", []),
                 },
             },
         ])

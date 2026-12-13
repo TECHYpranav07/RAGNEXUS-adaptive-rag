@@ -83,6 +83,7 @@ def run_adaptive_rag(
     max_retries: int = 2,
     *,
     include_steps: bool = False,
+    on_step=None,
 ) -> RAGGraphState:
     """Convenience runner for executing the compiled adaptive graph.
 
@@ -105,6 +106,7 @@ def run_adaptive_rag(
         "query": query,
         "original_query": query,
         "query_history": [],
+        "tried_strategies": [],
         "retry_count": 0,
         "max_retries": max_retries,
         "diagnostic_trace": [f"Initiated adaptive RAG for query: '{query}'"],
@@ -123,7 +125,10 @@ def run_adaptive_rag(
     for update in graph.stream(initial_state, stream_mode="updates"):
         for node, values in update.items():
             final_state.update(values)
-            path.append(describe_step(node, final_state))
+            step = describe_step(node, final_state)
+            path.append(step)
+            if on_step:
+                on_step(step, final_state)
     final_state["path"] = path
     return final_state
 

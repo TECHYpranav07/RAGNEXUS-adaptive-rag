@@ -1,6 +1,7 @@
 """Document indexing and evaluation operations shared by the web endpoints."""
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from threading import Lock
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from evaluation.comparison import run_comparison
 from evaluation.ragas_evaluator import evaluate_rag
 from ingestion.chunker import create_chunks
 from ingestion.file_parser import parse_file
+from ingestion.structure_extractor import extract_document_structure
 from ingestion.text_cleaner import clean_documents
 from llm.groq_llm import generate_answer, generate_direct_answer
 from retrieval.hybrid_retriever import HybridRetriever
@@ -30,6 +32,7 @@ class Corpus:
     index: FAISS
     keyword: KeywordRetriever
     pageindex: PageIndexRetriever
+    preview: dict = field(default_factory=dict)
     semantic: SemanticRetriever = field(init=False)
     hybrid: HybridRetriever = field(init=False)
 
@@ -37,12 +40,66 @@ class Corpus:
         self.semantic = SemanticRetriever(self.index)
         self.hybrid = HybridRetriever(semantic_retriever=self.semantic, keyword_retriever=self.keyword)
 
-    def answer(self, query, llm, *, include_steps=False):
+    def answer(self, query, llm, *, include_steps=False, on_progress=None):
+        if include_steps:
+            return self.compare_routes(query, llm, on_progress)
         return run_adaptive_rag(
             query, semantic_retriever=self.semantic, keyword_retriever=self.keyword,
             pageindex_retriever=self.pageindex, hybrid_retriever=self.hybrid, llm=llm,
             include_steps=include_steps,
         )
+
+    def compare_routes(self, query, llm, on_progress):
+        # Share the exact same ranked hits with hybrid fusion and the routed graph.
+        def cached(retriever):
+            return SimpleNamespace(retrieve=lru_cache(maxsize=3)(retriever.retrieve))
+
+        vector = cached(self.semantic)
+        keyword = cached(self.keyword)
+        hybrid = HybridRetriever(semantic_retriever=vector, keyword_retriever=keyword)
+        engines = {"vector": vector, "bm25": keyword, "hybrid": hybrid, "pageindex": self.pageindex}
+        attempts = []
+
+        def observe(step, state):
+            node = step["node"]
+            if node == "route":
+                attempts.append({**step, "query": state["query"], "results": {}})
+            attempt = attempts[-1]
+            if node == "retrieve":
+                results = {}
+                for name, engine in engines.items():
+                    try:
+                        if name == state["retrieval_strategy"]:
+                            hits = state["retrieved_chunks"]
+                        elif name == "hybrid":
+                            hits, _ = engine.retrieve(state["query"], top_k_final=5)
+                        else:
+                            hits = engine.retrieve(state["query"], top_k=5)
+                        results[name] = {"hits": [
+                            {**chunk_preview(hit["document"]), "rank": int(hit["rank"]),
+                             "score": float(hit["score"])} for hit in hits
+                        ]}
+                    except Exception:
+                        results[name] = {"error": "Retrieval failed", "hits": []}
+                attempt.update(results=results, selected=state["retrieval_strategy"])
+            elif node == "grade_context":
+                attempt.update(grade=step["grade"], grade_reason=step["reason"])
+                if step["grade"] == "relevant":
+                    attempt["context"] = state["context_text"]
+            elif node == "generate":
+                attempt["outcome"] = step["outcome"]
+            elif node == "fallback":
+                attempt["outcome"] = "fallback"
+            if on_progress:
+                on_progress({"stage": node, "attempt": dict(attempt)})
+
+        result = run_adaptive_rag(
+            query, semantic_retriever=vector, keyword_retriever=keyword,
+            pageindex_retriever=self.pageindex, hybrid_retriever=hybrid, llm=llm,
+            include_steps=True, on_step=observe,
+        )
+        result["attempts"] = attempts
+        return result
 
 
 @dataclass
@@ -51,6 +108,13 @@ class Workspace:
     messages: list[dict] = field(default_factory=list)
     lock: Lock = field(default_factory=Lock)
     index_progress: tuple[str, dict] | None = None
+    query_progress: tuple[str, dict] | None = None
+
+
+def chunk_preview(document):
+    return {"text": document.page_content, **{
+        key: document.metadata.get(key) for key in ("source", "page_number", "chunk_id")
+    }}
 
 
 def index_documents(
@@ -86,7 +150,11 @@ def index_documents(
     if not parsed_files:
         raise ValueError(" ".join(warnings) or "Choose at least one document with extractable text.")
 
-    report("chunk", files=len(parsed_files))
+    report("chunk", files=len(parsed_files), excerpts=[
+        {"source": name, "text": docs[0]["text"][:230]}
+        for name, (_, docs) in list(parsed_files.items())[:3]
+    ])
+    all_cleaned_docs: list[dict] = []
     for name, (size, documents) in parsed_files.items():
         file_chunks = create_chunks(documents, chunk_size, chunk_overlap)
         if not file_chunks:
@@ -94,19 +162,34 @@ def index_documents(
             continue
         for index, chunk in enumerate(file_chunks, start=len(chunks)):
             chunk.metadata["chunk_index"] = index
+        all_cleaned_docs.extend(documents)
         chunks.extend(file_chunks)
         indexed_files.append({"name": name, "size": size, "chunks": len(file_chunks)})
 
     if not chunks:
         raise ValueError(" ".join(warnings) or "Choose at least one document with extractable text.")
 
-    report("vector", files=len(indexed_files), chunks=len(chunks))
+    # Include a preview from each of the first three files before filling spare slots.
+    sample_indices = []
+    offset = 0
+    for file in indexed_files[:3]:
+        sample_indices.append(offset)
+        offset += file["chunks"]
+    for i in range(min(3, len(chunks))):
+        if len(sample_indices) < 3 and i not in sample_indices:
+            sample_indices.append(i)
+    samples = [chunk_preview(chunks[i]) for i in sample_indices]
+    preview = {"samples": samples}
+    report("vector", files=len(indexed_files), chunks=len(chunks), preview=preview)
     index = create_faiss_index(chunks)
-    report("bm25", files=len(indexed_files), chunks=len(chunks))
+    preview = {**preview, "dimensions": index.index.d,
+               "vectors": [index.index.reconstruct(i)[:40].tolist() for i in sample_indices]}
+    report("bm25", files=len(indexed_files), chunks=len(chunks), preview=preview)
     keyword = KeywordRetriever(chunks)
-    report("pageindex", files=len(indexed_files), chunks=len(chunks))
-    pageindex = PageIndexRetriever(chunks)
-    return Corpus(indexed_files, len(chunks), index, keyword, pageindex), warnings
+    report("pageindex", files=len(indexed_files), chunks=len(chunks), preview=preview)
+    structure_index = extract_document_structure(all_cleaned_docs, chunks)
+    pageindex = PageIndexRetriever(chunks, structure_index=structure_index)
+    return Corpus(indexed_files, len(chunks), index, keyword, pageindex, preview), warnings
 
 
 def evaluate(corpus, mode, pipeline, top_k, cases, llm):

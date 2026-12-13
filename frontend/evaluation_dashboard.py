@@ -21,10 +21,16 @@ from typing import Dict, List, Any, Optional
 from datetime import datetime
 from retrieval.hybrid_retriever import HybridRetriever
 from retrieval.pageindex_retriever import PageIndexRetriever
+from retrieval.semantic_retriever import SemanticRetriever
 from llm.groq_llm import get_groq_llm, generate_answer, generate_direct_answer
-from evaluation.ragas_evaluator import evaluate_rag
+from evaluation.ragas_evaluator import (
+    evaluate_rag,
+    format_results_dataframe,
+    RAGAS_AVAILABLE,
+)
 from evaluation.comparison import run_comparison
 from evaluation.benchmark_suite import FourWayBenchmarkRunner
+from workflow.graph import run_adaptive_rag
 from utils.helpers import format_time
 
 
@@ -68,6 +74,86 @@ EVAL_CSS = """
     /* ── Improvement badge ───────────────────────────────────── */
     .improvement-positive { color: #4ade80; font-weight: 600; }
     .improvement-negative { color: #f87171; font-weight: 600; }
+
+    /* ── RAGAS specific styles ─────────────────────────────────── */
+    .ragas-guide-box {
+        background: linear-gradient(135deg, rgba(108, 99, 255, 0.08) 0%, rgba(20, 24, 41, 0.6) 100%);
+        border: 1px solid rgba(108, 99, 255, 0.25);
+        border-radius: 12px;
+        padding: 1.1rem 1.3rem;
+        margin-bottom: 1.2rem;
+    }
+    .ragas-metric-card {
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(108, 99, 255, 0.15);
+        border-radius: 10px;
+        padding: 0.9rem;
+        height: 100%;
+    }
+    .ragas-metric-card h5 {
+        margin: 0 0 0.35rem 0;
+        color: #b0adff;
+        font-size: 0.88rem;
+        font-weight: 600;
+    }
+    .ragas-metric-card p {
+        margin: 0;
+        color: rgba(255, 255, 255, 0.72);
+        font-size: 0.78rem;
+        line-height: 1.45;
+    }
+    .ragas-status-bar {
+        display: flex;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+        margin-bottom: 1rem;
+    }
+    .ragas-status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        background: rgba(108, 99, 255, 0.10);
+        border: 1px solid rgba(108, 99, 255, 0.22);
+        border-radius: 20px;
+        padding: 0.28rem 0.75rem;
+        font-size: 0.76rem;
+        color: #d1cfff;
+    }
+    .ragas-status-pill.success {
+        background: rgba(74, 222, 128, 0.10);
+        border-color: rgba(74, 222, 128, 0.3);
+        color: #4ade80;
+    }
+    .ragas-status-pill.warning {
+        background: rgba(250, 204, 21, 0.10);
+        border-color: rgba(250, 204, 21, 0.3);
+        color: #facc15;
+    }
+    .ragas-kpi-card {
+        background: rgba(20, 24, 41, 0.85);
+        border: 1px solid rgba(108, 99, 255, 0.2);
+        border-radius: 10px;
+        padding: 1rem 0.8rem;
+        text-align: center;
+    }
+    .ragas-kpi-title {
+        color: #9d99ff;
+        font-size: 0.76rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-bottom: 0.4rem;
+        font-weight: 600;
+    }
+    .ragas-kpi-val {
+        font-size: 1.5rem;
+        font-weight: 700;
+        color: #ffffff;
+    }
+    .ragas-kpi-target {
+        font-size: 0.68rem;
+        color: rgba(255, 255, 255, 0.5);
+        margin-top: 0.3rem;
+    }
 </style>
 """
 
@@ -249,173 +335,408 @@ def _create_grouped_bar_chart(
 # ---------------------------------------------------------------------------
 
 def _render_ragas_tab(settings: Dict[str, Any]) -> None:
-    """Render the RAGAS Evaluation tab contents."""
-    st.markdown("#### 📊 RAGAS Evaluation Suite")
+    """Render the RAGAS Evaluation tab contents with clean metrics, pipeline selection, and status."""
+    st.markdown("### 📊 RAGAS Evaluation Suite")
     st.caption(
-        "Upload a JSON file with question/ground_truth pairs, or use the "
-        "built-in sample data to evaluate your RAG pipeline."
+        "Automated Retrieval-Augmented Generation Assessment grounded in factual precision, "
+        "relevancy, and context retrieval quality across your RAGNEXUS knowledge base."
     )
 
-    # ── Input selection ─────────────────────────────────────────
-    col_upload, col_sample = st.columns([3, 1])
+    # ── Educational Guide ───────────────────────────────────────
+    with st.expander("📘 Understanding RAGAS Metrics in RAGNEXUS", expanded=False):
+        st.markdown(
+            """
+            <div class="ragas-guide-box">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.8rem; margin-bottom: 0.5rem;">
+                    <div class="ragas-metric-card">
+                        <h5>🎯 Faithfulness</h5>
+                        <p><strong>Hallucination Check:</strong> Are all claims in the generated response derived strictly from the retrieved chunks? Validates RAGNEXUS grounding verification.</p>
+                    </div>
+                    <div class="ragas-metric-card">
+                        <h5>🎯 Answer Relevancy</h5>
+                        <p><strong>Query Alignment:</strong> Does the response directly address the user's question without extraneous filler or drift? Validates query rewriting.</p>
+                    </div>
+                    <div class="ragas-metric-card">
+                        <h5>🎯 Context Precision</h5>
+                        <p><strong>Signal vs. Noise:</strong> Did the retriever rank the most relevant chunks near the top (Rank 1–2)? Validates router and RRF ranking.</p>
+                    </div>
+                    <div class="ragas-metric-card">
+                        <h5>🎯 Context Recall</h5>
+                        <p><strong>Completeness:</strong> Did the retrieved chunks capture all essential facts required by the expected ground truth?</p>
+                    </div>
+                </div>
+                <div style="font-size: 0.74rem; color: #9d99ff; text-align: right; margin-top: 0.4rem;">
+                    Standard Target Benchmark: <strong>≥ 0.80</strong> across all metrics for high-trust RAG systems.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # ── System Readiness Status Bar ─────────────────────────────
+    docs_ready = bool(st.session_state.get("documents_processed"))
+    num_chunks = st.session_state.get("num_chunks", 0)
+    api_key = settings.get("api_key", "")
+    model_name = settings.get("model_name", "Groq LLM")
+
+    col_s1, col_s2, col_s3 = st.columns(3)
+    with col_s1:
+        if docs_ready:
+            st.markdown(f'<span class="ragas-status-pill success">📄 Indexed Chunks: {num_chunks}</span>', unsafe_allow_html=True)
+        else:
+            st.markdown('<span class="ragas-status-pill warning">⚠️ No Documents Processed</span>', unsafe_allow_html=True)
+
+    with col_s2:
+        if api_key:
+            st.markdown(f'<span class="ragas-status-pill success">🤖 Groq: {model_name[:20]}</span>', unsafe_allow_html=True)
+        else:
+            st.markdown('<span class="ragas-status-pill warning">⚠️ Missing Groq API Key</span>', unsafe_allow_html=True)
+
+    with col_s3:
+        if RAGAS_AVAILABLE:
+            st.markdown('<span class="ragas-status-pill success">⚖️ RAGAS Engine: Ready</span>', unsafe_allow_html=True)
+        else:
+            st.markdown('<span class="ragas-status-pill warning">⚖️ RAGAS: Fallback Mode</span>', unsafe_allow_html=True)
+
+    st.markdown("<hr style='margin: 0.8rem 0; border-color: rgba(108,99,255,0.15);'>", unsafe_allow_html=True)
+
+    # ── Pipeline / Strategy Selection ───────────────────────────
+    st.markdown("##### 1. Select Pipeline to Evaluate")
+    pipeline_mode = st.selectbox(
+        "Retrieval Pipeline",
+        options=[
+            "Adaptive LangGraph Workflow (Self-Correction & Multi-Signal Router)",
+            "Hybrid Fusion (Dense FAISS + Sparse BM25 via RRF)",
+            "PageIndex (Structure-Aware / Vectorless)",
+            "Dense Vector Search (FAISS)",
+            "Sparse Keyword Search (BM25)",
+        ],
+        index=0,
+        help="Choose which RAGNEXUS retrieval engine to evaluate against the ground-truth dataset.",
+    )
+
+    # ── Evaluation Dataset Input ────────────────────────────────
+    st.markdown("##### 2. Evaluation Dataset")
+    input_tab1, input_tab2, input_tab3 = st.tabs(["📋 Standard Samples", "📁 Upload JSON", "✏️ Single Test Case"])
+
     eval_data: Optional[List[Dict[str, str]]] = None
 
-    with col_upload:
+    with input_tab1:
+        st.caption("Load 3 curated evaluation questions covering RAG components, BM25 keyword matching, and text chunking.")
+        if st.button("📋 Load Standard Sample Cases", use_container_width=True, key="btn_load_ragas_samples"):
+            eval_data = SAMPLE_EVAL_DATA
+            st.session_state["eval_data"] = eval_data
+            st.success(f"Loaded {len(SAMPLE_EVAL_DATA)} standard test questions.")
+
+    with input_tab2:
+        st.caption('Upload custom JSON formatted as: `[{"question": "...", "ground_truth": "..."}]`')
         uploaded = st.file_uploader(
             "Upload evaluation JSON",
             type=["json"],
-            key="ragas_upload",
-            help='Format: [{"question": "...", "ground_truth": "..."}]',
+            key="ragas_file_upload",
+            label_visibility="collapsed",
         )
         if uploaded:
             try:
-                eval_data = json.load(uploaded)
-                st.success(f"Loaded **{len(eval_data)}** evaluation pairs.")
+                uploaded_data = json.load(uploaded)
+                if isinstance(uploaded_data, list) and len(uploaded_data) > 0 and "question" in uploaded_data[0]:
+                    eval_data = uploaded_data
+                    st.session_state["eval_data"] = eval_data
+                    st.success(f"Loaded **{len(eval_data)}** evaluation pairs from `{uploaded.name}`.")
+                else:
+                    st.error("Invalid JSON format. Expected list of dicts with 'question' and 'ground_truth'.")
             except Exception as exc:
-                st.error(f"Invalid JSON: {exc}")
+                st.error(f"Error reading JSON file: {exc}")
 
-    with col_sample:
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("📋 Use Samples", use_container_width=True):
-            eval_data = SAMPLE_EVAL_DATA
-            st.info(f"Using **{len(SAMPLE_EVAL_DATA)}** sample questions.")
+    with input_tab3:
+        st.caption("Quickly test a single question and reference ground truth without uploading files.")
+        with st.form("single_test_case_form"):
+            single_q = st.text_input("Test Question", placeholder="e.g. What is the main purpose of PageIndex retrieval?")
+            single_gt = st.text_area("Expected Ground Truth", placeholder="e.g. PageIndex navigates hierarchical document structure using outlines and page boundaries without vector search.")
+            add_single = st.form_submit_button("Set as Active Test Case")
+            if add_single:
+                if single_q.strip() and single_gt.strip():
+                    eval_data = [{"question": single_q.strip(), "ground_truth": single_gt.strip()}]
+                    st.session_state["eval_data"] = eval_data
+                    st.success("Set single custom test case as active!")
+                else:
+                    st.warning("Please provide both a question and expected ground truth.")
 
-    # Persist eval data in session state so it survives button clicks
-    if eval_data is not None:
-        st.session_state["eval_data"] = eval_data
-    eval_data = st.session_state.get("eval_data")
+    # Retrieve from session state if previously loaded
+    if eval_data is None:
+        eval_data = st.session_state.get("eval_data")
 
     if not eval_data:
+        st.info("💡 Select an evaluation dataset above (Samples, Upload JSON, or Single Case) to begin.")
         return
 
-    # Preview the data
-    with st.expander("👀 Preview evaluation data", expanded=False):
-        st.dataframe(
-            pd.DataFrame(eval_data),
-            use_container_width=True,
-            hide_index=True,
-        )
+    # Preview active evaluation dataset
+    with st.expander(f"👀 View Active Dataset ({len(eval_data)} questions)", expanded=False):
+        df_preview = pd.DataFrame(eval_data)
+        st.dataframe(df_preview, use_container_width=True, hide_index=True)
 
-    # ── Run evaluation ──────────────────────────────────────────
-    if not st.button("🚀 Run RAGAS Evaluation", type="primary", key="run_ragas"):
-        # Show previous results if available
+    # ── Run Evaluation Button ───────────────────────────────────
+    st.markdown("##### 3. Execute Assessment")
+    run_col, clear_col = st.columns([4, 1])
+    with run_col:
+        run_clicked = st.button("🚀 Run RAGAS Evaluation", type="primary", key="btn_run_ragas_exec", use_container_width=True)
+    with clear_col:
+        if st.button("🔄 Reset", use_container_width=True, key="btn_reset_ragas"):
+            if "ragas_results" in st.session_state:
+                del st.session_state["ragas_results"]
+            st.rerun()
+
+    if not run_clicked:
         if "ragas_results" in st.session_state:
-            _display_ragas_results(st.session_state["ragas_results"])
+            _display_ragas_results(st.session_state["ragas_results"], pipeline_mode=pipeline_mode)
         return
 
-    # Pre-flight checks
-    if not st.session_state.get("documents_processed"):
-        st.warning("⚠️ Process documents first before running evaluation.")
+    # Pre-flight validations
+    if not docs_ready:
+        st.warning("⚠️ Please upload and process documents in the sidebar first.")
         return
-    api_key = settings.get("api_key", "")
     if not api_key:
-        st.warning("⚠️ Please set a Groq API key in the sidebar.")
+        st.warning("⚠️ Please provide a Groq API key in the sidebar under Model Settings.")
         return
 
-    # Run pipeline for each question
-    progress = st.progress(0, text="Running evaluation…")
+    # Execute evaluation pipeline
+    progress_bar = st.progress(0, text="Initializing evaluation...")
     results: List[Dict[str, Any]] = []
     total = len(eval_data)
-
-    hybrid_retriever = HybridRetriever(
-        faiss_index=st.session_state["faiss_index"],
-        keyword_retriever=st.session_state["keyword_retriever"],
-    )
-    llm = get_groq_llm(model_name=settings["model_name"], api_key=api_key)
     top_k = settings.get("top_k", 5)
 
+    llm = get_groq_llm(model_name=settings.get("model_name", ""), api_key=api_key)
+
+    # Prepare retrievers
+    faiss_idx = st.session_state.get("faiss_index")
+    semantic_ret = SemanticRetriever(faiss_idx) if faiss_idx else None
+    keyword_ret = st.session_state.get("keyword_retriever")
+    pageindex_ret = st.session_state.get("pageindex_retriever")
+    hybrid_ret = (
+        HybridRetriever(semantic_retriever=semantic_ret, keyword_retriever=keyword_ret)
+        if semantic_ret and keyword_ret
+        else None
+    )
+
     for i, item in enumerate(eval_data):
-        progress.progress(
-            int((i / total) * 80),
-            text=f"Evaluating question {i + 1}/{total}…",
+        progress_bar.progress(
+            int((i / total) * 75),
+            text=f"Evaluating question {i + 1}/{total} via {pipeline_mode[:25]}…",
         )
-        question = item["question"]
-        ground_truth = item["ground_truth"]
+        q = item.get("question", "")
+        gt = item.get("ground_truth", "")
 
         try:
-            # Retrieve
-            chunks, _ = hybrid_retriever.retrieve(question, top_k, top_k)
-            context_docs = [c["document"] for c in chunks if c.get("document")]
+            if "Adaptive LangGraph" in pipeline_mode:
+                final_state = run_adaptive_rag(
+                    query=q,
+                    semantic_retriever=semantic_ret,
+                    keyword_retriever=keyword_ret,
+                    pageindex_retriever=pageindex_ret,
+                    hybrid_retriever=hybrid_ret,
+                    llm=llm,
+                    max_retries=2,
+                )
+                answer = final_state.get("answer", "")
+                context_docs = final_state.get("retrieved_chunks", [])
+            elif "PageIndex" in pipeline_mode and pageindex_ret:
+                ret_results = pageindex_ret.retrieve(q, top_k=top_k)
+                context_docs = [r["document"] for r in ret_results if "document" in r]
+                answer, _ = generate_answer(q, context_docs, llm)
+            elif "Vector" in pipeline_mode and semantic_ret:
+                ret_results = semantic_ret.retrieve(q, top_k=top_k)
+                context_docs = [r["document"] for r in ret_results if "document" in r]
+                answer, _ = generate_answer(q, context_docs, llm)
+            elif "BM25" in pipeline_mode and keyword_ret:
+                ret_results = keyword_ret.retrieve(q, top_k=top_k)
+                context_docs = [r["document"] for r in ret_results if "document" in r]
+                answer, _ = generate_answer(q, context_docs, llm)
+            else:
+                # Default to Hybrid
+                if hybrid_ret:
+                    ret_results, _ = hybrid_ret.retrieve(q, top_k=top_k)
+                    context_docs = [r["document"] for r in ret_results if "document" in r]
+                else:
+                    context_docs = []
+                answer, _ = generate_answer(q, context_docs, llm)
 
-            # Generate
-            answer, gen_time = generate_answer(question, context_docs, llm)
-
-            results.append(
-                {
-                    "question": question,
-                    "answer": answer,
-                    "ground_truth": ground_truth,
-                    "contexts": [d.page_content for d in context_docs],
-                }
-            )
+            results.append({
+                "question": q,
+                "answer": answer,
+                "ground_truth": gt,
+                "contexts": [d.page_content for d in context_docs if hasattr(d, "page_content")],
+                "context_metadata": [d.metadata for d in context_docs if hasattr(d, "metadata")],
+            })
         except Exception as exc:
-            st.error(f"Error on Q{i + 1}: {exc}")
+            st.error(f"Error processing question {i + 1}: {exc}")
 
-    # Run RAGAS evaluation
-    progress.progress(85, text="Computing RAGAS metrics…")
+    progress_bar.progress(85, text="Computing RAGAS assessment metrics...")
+
     try:
-        ragas_results = evaluate_rag(results)
+        ragas_output = evaluate_rag(results, llm=llm)
     except Exception as exc:
-        progress.empty()
+        progress_bar.empty()
         st.error(f"RAGAS evaluation failed: {exc}")
         return
 
-    progress.progress(100, text="✅ Evaluation complete!")
-    st.session_state["ragas_results"] = ragas_results
-    _display_ragas_results(ragas_results)
+    progress_bar.progress(100, text="✅ Evaluation complete!")
+    st.session_state["ragas_results"] = ragas_output
+    _display_ragas_results(ragas_output, pipeline_mode=pipeline_mode)
 
 
-def _display_ragas_results(ragas_results: Any) -> None:
-    """Render RAGAS evaluation results with charts and tables."""
+def _display_ragas_results(ragas_results: Any, pipeline_mode: str = "Evaluated Pipeline") -> None:
+    """Render RAGAS evaluation results with KPI scorecards, charts, tables, and inspection."""
     st.markdown("---")
-    st.markdown("#### 📈 Evaluation Results")
+    st.markdown(f"#### 📈 Assessment Results — *{pipeline_mode[:45]}*")
 
-    # Extract aggregate metrics (handle both dict and object forms)
-    if isinstance(ragas_results, dict):
-        aggregate = ragas_results.get("aggregate", ragas_results)
-        per_question = ragas_results.get("per_question", [])
-    else:
-        aggregate = getattr(ragas_results, "aggregate", {})
-        per_question = getattr(ragas_results, "per_question", [])
+    if not isinstance(ragas_results, dict):
+        st.warning("Invalid results format returned.")
+        return
 
-    # ── Summary metric cards ────────────────────────────────────
-    metric_names = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
-    cols = st.columns(len(metric_names))
-    for col, name in zip(cols, metric_names):
-        val = aggregate.get(name, 0) if isinstance(aggregate, dict) else 0
-        with col:
-            st.metric(
-                label=name.replace("_", " ").title(),
-                value=f"{val:.3f}",
-            )
+    aggregate = ragas_results.get("aggregate", {})
+    per_question = ragas_results.get("per_question", [])
+    ragas_available = ragas_results.get("ragas_available", False)
+    status = ragas_results.get("status", "unknown")
+    warning_msg = ragas_results.get("warning") or ragas_results.get("error_message")
 
-    # ── Radar chart ─────────────────────────────────────────────
-    radar_metrics = {
-        name.replace("_", " ").title(): (
-            aggregate.get(name, 0) if isinstance(aggregate, dict) else 0
+    # ── Notification if automated scoring unavailable ──────────
+    if not ragas_available or status == "unavailable":
+        st.info(
+            "ℹ️ **Pipeline Execution Succeeded & Grounding Captured:** "
+            "Automated RAGAS metric scoring requires external LLM-as-a-judge evaluation credentials. "
+            "No mock scores were fabricated. You can inspect all retrieved context chunks, citations, "
+            "and generated responses for each test case below.",
+            icon="ℹ️",
         )
-        for name in metric_names
-    }
-    fig_radar = _create_radar_chart(radar_metrics, title="RAGAS Aggregate Metrics")
-    st.plotly_chart(fig_radar, use_container_width=True)
+        if warning_msg:
+            with st.expander("🔍 Engine Diagnostics", expanded=False):
+                st.caption(f"**Details:** {warning_msg}")
 
-    # ── Per-question table ──────────────────────────────────────
-    if per_question:
-        st.markdown("##### Per-Question Scores")
-        df_per_q = pd.DataFrame(per_question)
-        st.dataframe(df_per_q, use_container_width=True, hide_index=True)
+    # ── 4 Top KPI Scorecards ────────────────────────────────────
+    metric_keys = [
+        ("faithfulness", "Faithfulness", "Hallucination-free (Target ≥ 0.85)"),
+        ("answer_relevancy", "Answer Relevancy", "Query Alignment (Target ≥ 0.80)"),
+        ("context_precision", "Context Precision", "Ranking Quality (Target ≥ 0.75)"),
+        ("context_recall", "Context Recall", "Coverage (Target ≥ 0.80)"),
+    ]
 
-        # ── Per-question faithfulness bar chart ─────────────────
-        if "faithfulness" in df_per_q.columns:
-            df_bar = df_per_q[["question", "faithfulness"]].copy()
-            df_bar["question"] = df_bar["question"].str[:60] + "…"
-            fig_bar = _create_bar_chart(
-                df_bar,
-                x_col="question",
-                y_col="faithfulness",
-                title="Per-Question Faithfulness",
+    cols = st.columns(4)
+    has_valid_scores = False
+
+    for col, (key, label, target_hint) in zip(cols, metric_keys):
+        score_val = aggregate.get(key)
+        with col:
+            if isinstance(score_val, (int, float)):
+                has_valid_scores = True
+                badge_class = "good" if score_val >= 0.8 else ("medium" if score_val >= 0.5 else "poor")
+                val_display = f"{score_val:.3f}"
+            else:
+                badge_class = "medium"
+                val_display = "N/A"
+
+            st.markdown(
+                f"""
+                <div class="ragas-kpi-card">
+                    <div class="ragas-kpi-title">{label}</div>
+                    <div class="ragas-kpi-val"><span class="score-badge {badge_class}">{val_display}</span></div>
+                    <div class="ragas-kpi-target">{target_hint}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
-            st.plotly_chart(fig_bar, use_container_width=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ── Visual Charts & Summary Table (if valid numeric scores exist) ───
+    if has_valid_scores:
+        col_radar, col_table = st.columns([1, 1])
+        with col_radar:
+            radar_dict = {
+                label: float(aggregate.get(k, 0.0) or 0.0)
+                for k, label, _ in metric_keys
+            }
+            fig_radar = _create_radar_chart(radar_dict, title="RAGAS Performance Polygon")
+            st.plotly_chart(fig_radar, use_container_width=True)
+
+        with col_table:
+            st.markdown("##### Performance Summary")
+            df_summary = format_results_dataframe(ragas_results)
+            st.dataframe(df_summary, use_container_width=True, hide_index=True)
+    else:
+        st.markdown("##### Evaluation Summary Table")
+        df_summary = format_results_dataframe(ragas_results)
+        st.dataframe(df_summary, use_container_width=True, hide_index=True)
+
+    # ── Per-Question Grounding & Answer Drilldown ────────────────
+    st.markdown("##### 🔬 Case-by-Case Response & Context Drilldown")
+    st.caption("Expand each question to inspect the generated answer against the ground truth and retrieved chunks.")
+
+    for idx, item in enumerate(per_question, start=1):
+        q_text = item.get("question", "")
+        ans_text = item.get("answer", "")
+        gt_text = item.get("ground_truth", "")
+        contexts = item.get("contexts", [])
+
+        with st.expander(f"Case #{idx}: {q_text[:75]}…", expanded=(idx == 1)):
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("**🤖 Generated Answer:**")
+                st.info(ans_text if ans_text else "No answer generated.")
+            with c2:
+                st.markdown("**🎯 Reference Ground Truth:**")
+                st.success(gt_text if gt_text else "No ground truth specified.")
+
+            # Metric scores for this case if available
+            case_scores = {
+                label: item.get(k)
+                for k, label, _ in metric_keys
+                if isinstance(item.get(k), (int, float))
+            }
+            if case_scores:
+                score_pills = " ".join([
+                    f'<span class="score-badge {"good" if v >= 0.8 else "medium"}">{k}: {v:.2f}</span>'
+                    for k, v in case_scores.items()
+                ])
+                st.markdown(f"**Scores:** {score_pills}", unsafe_allow_html=True)
+
+            # Retrieved Contexts Inspector
+            if contexts:
+                with st.expander(f"📦 Inspect Retrieved Chunks ({len(contexts)})", expanded=False):
+                    for c_idx, chunk_text in enumerate(contexts, start=1):
+                        st.markdown(
+                            f"""
+                            <div class="chunk-viewer">
+                                <div class="chunk-meta">
+                                    <span>Chunk #{c_idx}</span>
+                                    <span class="retriever-badge">Retrieved Context</span>
+                                </div>
+                                <div>{chunk_text}</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
+    # ── Export Results ──────────────────────────────────────────
+    st.markdown("---")
+    col_dl_json, col_dl_csv = st.columns(2)
+    with col_dl_json:
+        json_data = json.dumps(ragas_results, indent=2, default=str)
+        st.download_button(
+            "📥 Download Full Evaluation JSON",
+            data=json_data,
+            file_name=f"ragas_evaluation_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+    with col_dl_csv:
+        csv_data = df_summary.to_csv(index=False)
+        st.download_button(
+            "📊 Download Summary CSV",
+            data=csv_data,
+            file_name=f"ragas_summary_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
 
 
 def _render_comparison_tab(settings: Dict[str, Any]) -> None:

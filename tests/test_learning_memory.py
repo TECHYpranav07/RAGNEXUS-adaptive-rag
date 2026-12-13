@@ -140,3 +140,36 @@ class TestRouterIntegration:
         assert strat == "pageindex"
         assert "Learned routing" in reason
         assert conf >= 0.90
+
+    def test_single_keyword_memory_does_not_hijack_and_auto_hybrid_yields(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """1-keyword entries should not match unrelated queries and auto-hybrid must not override strong routes."""
+        from workflow import learning_memory
+
+        custom_manager = LearningMemoryManager(memory_path=tmp_path / "custom_mem2.json")
+        custom_manager.record_experience(
+            query="what is the paper about",
+            strategy="hybrid",
+            score=0.90,
+            feedback="auto",
+        )
+        custom_manager.record_experience(
+            query="what is attention mechannsim",
+            strategy="hybrid",
+            score=0.90,
+            feedback="auto",
+        )
+        monkeypatch.setattr(learning_memory, "default_learning_memory", custom_manager)
+        monkeypatch.setattr("workflow.router.default_learning_memory", custom_manager)
+
+        # Single keyword "paper" must not hijack another query mentioning "paper"
+        assert custom_manager.lookup_strategy("what is the paper size in section 2")[0] is None
+
+        # Even if auto-recorded as hybrid before optimization, strong specialized heuristics win
+        assert route_query_strategy("what is attention mechannsim")[0] == "vector"
+        assert route_query_strategy("what is added in 3 section")[0] == "pageindex"
+
+        # Explicit positive user feedback still takes priority when reinforced
+        custom_manager.record_user_feedback("what is attention mechannsim", is_positive=True)
+        assert route_query_strategy("what is attention mechannsim")[0] == "hybrid"

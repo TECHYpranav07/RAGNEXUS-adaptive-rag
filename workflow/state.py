@@ -19,6 +19,8 @@ class RAGGraphState(TypedDict, total=False):
     strategy: str  # "vector" | "bm25" | "pageindex" | "hybrid"
     routing_reason: str
     routing_confidence: float
+    is_learned_route: bool
+    tried_strategies: List[str]
 
     # Retrieval
     retrieved_chunks: List[Dict[str, Any]]

@@ -35,6 +35,42 @@ class TestWorkflowRouter:
         strategy, reason, _ = route_query_strategy("What is machine learning in business applications?")
         assert strategy == "hybrid"
 
+    def test_routes_real_user_queries_accurately(self) -> None:
+        """Verify natural queries distribute properly across Vector, BM25, PageIndex, and Hybrid."""
+        # Conceptual / thematic -> vector
+        assert route_query_strategy("what is the paper about", use_memory=False)[0] == "vector"
+        assert route_query_strategy("what is attention mechannsim", use_memory=False)[0] == "vector"
+        assert route_query_strategy("How does scaled dot-product attention work?", use_memory=False)[0] == "vector"
+
+        # Structural -> pageindex (forward, reversed, ranges, ordinals, tables, headings)
+        assert route_query_strategy("what is added in 3 section", use_memory=False)[0] == "pageindex"
+        assert route_query_strategy("Summarize pages 2-4", use_memory=False)[0] == "pageindex"
+        assert route_query_strategy("What is in the third chapter?", use_memory=False)[0] == "pageindex"
+        assert route_query_strategy("Show Table 2 results", use_memory=False)[0] == "pageindex"
+
+        from retrieval.pageindex_retriever import PageIndexRetriever
+        pi = PageIndexRetriever([
+            Document(
+                page_content="3.1 Encoder and Decoder Stacks\nThe encoder is composed of 6 identical layers.",
+                metadata={"source": "paper.pdf", "page_number": 2, "chunk_id": "p2_c0"},
+            )
+        ])
+        assert route_query_strategy(
+            "what is the Encoder and Decoder Stacks",
+            use_memory=False,
+            pageindex_retriever=pi,
+        )[0] == "pageindex"
+
+        # Lexical / short keywords / exact lookups -> bm25
+        assert route_query_strategy("BLEU score", use_memory=False)[0] == "bm25"
+        assert route_query_strategy("How many attention heads are used?", use_memory=False)[0] == "bm25"
+        assert route_query_strategy("keyword: dropout", use_memory=False)[0] == "bm25"
+        assert route_query_strategy("What does RRF stand for?", use_memory=False)[0] == "bm25"
+
+        # Multi-faceted / comparative-with-constraints -> hybrid
+        assert route_query_strategy("Compare Transformer vs RNN on WMT 2014 BLEU score", use_memory=False)[0] == "hybrid"
+        assert route_query_strategy("How does self-attention work and what is the training cost?", use_memory=False)[0] == "hybrid"
+
 
 class TestWorkflowNodes:
     """Tests for individual node functions."""
@@ -60,6 +96,28 @@ class TestWorkflowNodes:
         }
         graded = grade_context_node(state)
         assert graded["context_grade"] == "inadequate"
+
+    def test_grade_context_strategy_aware_acceptance(self) -> None:
+        """High-confidence PageIndex and Vector hits should grade relevant despite phrasing gaps."""
+        pi_state = {
+            "query": "what is added in 3 section",
+            "retrieval_strategy": "pageindex",
+            "retrieved_chunks": [
+                {"document": Document(page_content="3 Model Architecture. Most competitive neural sequence models."), "score": 0.65}
+            ],
+            "diagnostic_trace": [],
+        }
+        assert grade_context_node(pi_state)["context_grade"] == "relevant"
+
+        vec_state = {
+            "query": "what is attention mechannsim",
+            "retrieval_strategy": "vector",
+            "retrieved_chunks": [
+                {"document": Document(page_content="An attention function maps a query and key-value pairs to an output."), "score": 0.62}
+            ],
+            "diagnostic_trace": [],
+        }
+        assert grade_context_node(vec_state)["context_grade"] == "relevant"
 
     def test_rewrite_query_increments_retry(self) -> None:
         state = {
@@ -133,3 +191,73 @@ class TestAdaptiveGraphExecution:
         assert final_state["retry_count"] == 2
         assert "not found in uploaded documents" in final_state["answer"].lower()
         assert any("Fallback triggered" in t for t in final_state["diagnostic_trace"])
+
+    def test_retry_escalates_to_complementary_strategy(self) -> None:
+        """When the initial strategy yields inadequate context, retry should escalate to an untried retriever."""
+        bad_doc = Document(page_content="Unrelated appendix filler.", metadata={"source": "a.pdf", "page_number": 9})
+        good_doc = Document(
+            page_content="Error code ERR_999_TIMEOUT indicates upstream socket timeout.",
+            metadata={"source": "a.pdf", "page_number": 3, "chunk_id": "a_p3_c0"},
+        )
+
+        bad_bm25 = MagicMock()
+        bad_bm25.retrieve.return_value = [{"document": bad_doc, "score": 0.1, "rank": 1, "retriever": "keyword"}]
+
+        good_hybrid = MagicMock()
+        good_hybrid.retrieve.return_value = (
+            [{"document": good_doc, "score": 0.032, "rank": 1, "retrievers": ["semantic"]}],
+            {"retrieval_time_ms": 5.0},
+        )
+
+        final_state = run_adaptive_rag(
+            query="What is error code ERR_999_TIMEOUT?",
+            keyword_retriever=bad_bm25,
+            hybrid_retriever=good_hybrid,
+            max_retries=2,
+        )
+
+        assert final_state["context_grade"] == "relevant"
+        assert final_state["retrieval_strategy"] == "hybrid"
+        assert final_state["retry_count"] == 1
+        assert any("Escalated from 'bm25' to 'hybrid'" in t for t in final_state["diagnostic_trace"])
+
+    def test_unrelated_five_char_prefix_is_rejected_and_typo_preserved(self) -> None:
+        """Grading must not match 'classification' against 'classroom', while keeping typo tolerance."""
+        false_prefix_state = {
+            "query": "Explain classification",
+            "retrieved_chunks": [
+                {"document": Document(page_content="The classroom has twenty desks."), "score": 0.2}
+            ],
+            "diagnostic_trace": [],
+        }
+        assert grade_context_node(false_prefix_state)["context_grade"] == "inadequate"
+
+        typo_state = {
+            "query": "what is attention mechannsim",
+            "retrieved_chunks": [
+                {"document": Document(page_content="An attention mechanism maps a query and key-value pairs."), "score": 0.4}
+            ],
+            "diagnostic_trace": [],
+        }
+        assert grade_context_node(typo_state)["context_grade"] == "relevant"
+
+    def test_out_of_range_page_reference_triggers_not_found(self) -> None:
+        """An explicit page reference beyond the document must grade inadequate and fall back."""
+        from retrieval.pageindex_retriever import PageIndexRetriever
+
+        docs = [
+            Document(page_content="1. Overview\nShort summary on page one.", metadata={"source": "doc.pdf", "page_number": 1}),
+            Document(page_content="2. Details\nContent on page two.", metadata={"source": "doc.pdf", "page_number": 2}),
+        ]
+        pi = PageIndexRetriever(docs)
+        fallback_mock = MagicMock()
+        fallback_mock.retrieve.return_value = [{"document": docs[0], "score": 0.65, "rank": 1, "retriever": "semantic"}]
+
+        final_state = run_adaptive_rag(
+            query="Summarize page 99",
+            pageindex_retriever=pi,
+            semantic_retriever=fallback_mock,
+            max_retries=1,
+        )
+        assert final_state["context_grade"] == "inadequate"
+        assert "not found in uploaded documents" in final_state["answer"].lower()

@@ -125,3 +125,59 @@ class TestPageIndexRetriever:
         retriever = PageIndexRetriever([])
         results = retriever.retrieve("test query", top_k=5)
         assert results == []
+
+    def test_multipage_section_and_unnumbered_headings(self) -> None:
+        """Multi-page sections should inherit continuation chunks and detect standard headings."""
+        docs = [
+            Document(page_content="Abstract\nTransformers rely purely on attention.", metadata={"source": "p.pdf", "page_number": 1}),
+            Document(page_content="1. Introduction\nRecurrent models process sequentially.", metadata={"source": "p.pdf", "page_number": 1}),
+            Document(page_content="Attention mechanisms allow parallelization across sequence positions.", metadata={"source": "p.pdf", "page_number": 2}),
+            Document(page_content="3.1 Encoder and Decoder Stacks\nThe encoder has 6 layers.", metadata={"source": "p.pdf", "page_number": 3}),
+            Document(page_content="Conclusion\nWe presented the Transformer architecture.", metadata={"source": "p.pdf", "page_number": 4}),
+        ]
+        retriever = PageIndexRetriever(docs)
+
+        # Reversed section cue ("1 section") should gather both page 1 and page 2 continuation chunk
+        sec1_res = retriever.retrieve("what is in 1 section", top_k=3)
+        sec1_texts = [r["document"].page_content for r in sec1_res]
+        assert any("Recurrent models" in t for t in sec1_texts)
+        assert any("parallelization" in t for t in sec1_texts)
+
+        # Reversed ordinal section and last page targeting
+        sec31_res = retriever.retrieve("what is the Encoder and Decoder Stacks", top_k=2)
+        assert "3.1 Encoder and Decoder Stacks" in sec31_res[0]["document"].page_content
+
+        last_page_res = retriever.retrieve("What is on the last page?", top_k=1)
+        assert last_page_res[0]["document"].metadata["page_number"] == 4
+
+        # Heading matcher should identify multi-word headings, not 1-word topics
+        heading_hit = retriever.match_document_heading("what is the Encoder and Decoder Stacks")
+        assert heading_hit is not None
+        assert "Encoder and Decoder Stacks" in heading_hit[0]
+
+    def test_prose_mention_does_not_change_active_section(self) -> None:
+        """A body-text reference to another heading on the same page must not hijack continuation chunks."""
+        parsed = [
+            {
+                "source": "doc.pdf",
+                "page_number": 1,
+                "text": "1. Introduction\nOverview.\n2. Results\nCompared with Introduction above.",
+            },
+            {
+                "source": "doc.pdf",
+                "page_number": 2,
+                "text": "Additional accuracy figures for the results section.",
+            },
+        ]
+        chunks = [
+            Document(page_content="1. Introduction\nOverview.", metadata={"source": "doc.pdf", "page_number": 1}),
+            Document(page_content="2. Results\nCompared with Introduction above.", metadata={"source": "doc.pdf", "page_number": 1}),
+            Document(page_content="Additional accuracy figures for the results section.", metadata={"source": "doc.pdf", "page_number": 2}),
+        ]
+        structure = extract_document_structure(parsed, chunks)
+        sections = structure["sources"]["doc.pdf"]["sections"]
+        intro = next(s for s in sections if "Introduction" in s["title"])
+        results = next(s for s in sections if "Results" in s["title"])
+
+        assert intro["chunk_indices"] == [0]
+        assert results["chunk_indices"] == [1, 2]

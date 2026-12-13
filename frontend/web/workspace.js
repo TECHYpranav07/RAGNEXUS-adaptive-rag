@@ -1,3 +1,4 @@
+import { indexing, queryView, restore } from "./explorer.js";
 import { createRetrievalPath, renderIndexProgress, routes, watchIndexProgress } from "./pipeline.js";
 
 const $ = (id) => document.getElementById(id);
@@ -158,6 +159,7 @@ function renderWorkspace() {
   renderPending();
   updateConnection();
   renderMessages();
+  restore(state);
 }
 
 function updateConnection() {
@@ -215,6 +217,7 @@ async function upload(event) {
   const showProgress = (progress) => {
     latestProgress = progress;
     renderIndexProgress(progress);
+    if (progress.stage !== "ready") indexing(progress, state);
   };
   setBusy(true);
   status("upload-status", "");
@@ -233,7 +236,7 @@ async function upload(event) {
     stopWatching();
     const lastUpdate = await api(progressUrl).catch(() => ({}));
     const failedStage = lastUpdate.failed_stage || latestProgress.failed_stage || latestProgress.stage;
-    showProgress({ ...latestProgress, stage: "failed", failed_stage: failedStage });
+    showProgress({ ...latestProgress, stage: "failed", failed_stage: failedStage, error: error.message });
     status("upload-status", error.message, true);
   } finally {
     setBusy(false);
@@ -274,7 +277,10 @@ function messageElement(message) {
     trigger.setAttribute("aria-controls", "path-inspector");
     trigger.setAttribute("aria-haspopup", "dialog");
     trigger.setAttribute("aria-expanded", "false");
-    trigger.addEventListener("click", () => openPath(metrics.path, trigger));
+    trigger.addEventListener("click", () => {
+      if (metrics.attempts?.length) queryView(message.query, metrics.attempts, message);
+      openPath(metrics.path, trigger);
+    });
     row.append(trigger);
   }
   const details = make("div", null, "message-details");
@@ -338,18 +344,32 @@ async function ask(event) {
   }
   setBusy(true);
   status("composer-status", "Searching indexed documents…");
+  const progressId = crypto.randomUUID();
+  const attempts = [];
+  let marker = "";
+  queryView(query);
+  const stopProgress = watchIndexProgress(() => api("/chat/progress/" + progressId), (update) => {
+    const next = update.stage + update.attempt.attempt;
+    if (next === marker) return;
+    marker = next;
+    attempts[update.attempt.attempt - 1] = update.attempt;
+    queryView(query, attempts.filter(Boolean));
+  });
   renderMessages([{ role: "user", content: query }, { role: "assistant", content: "Searching for relevant passages…" }]);
   $("question").value = "";
   resizeComposer();
   try {
-    const result = await api("/chat", "POST", { ...credentials(), question: query });
+    const result = await api("/chat", "POST", { ...credentials(), question: query, progress_id: progressId });
     state.messages.push(...result.messages);
+    restore(state);
     updateConnection();
   } catch (error) {
     if (!$("question").value) $("question").value = query;
+    queryView(query, attempts, null, error.message);
     resizeComposer();
     status("composer-status", error.message, true);
   } finally {
+    stopProgress();
     renderMessages();
     setBusy(false);
   }
@@ -633,7 +653,7 @@ $("dataset-file").addEventListener("change", async (event) => {
 setBusy(true);
 try {
   const data = await api("/workspace");
-  Object.assign(state, { files: data.files, chunks: data.chunks, messages: data.messages, keyConfigured: data.key_configured });
+  Object.assign(state, { files: data.files, chunks: data.chunks, preview: data.preview, messages: data.messages, keyConfigured: data.key_configured });
   Object.assign(options, {
     models: data.models, model: data.default_model,
     chunkSize: data.chunk_size, chunkOverlap: data.chunk_overlap, topK: data.top_k,

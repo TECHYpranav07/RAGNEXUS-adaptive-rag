@@ -15,6 +15,7 @@ from retrieval.semantic_retriever import SemanticRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 from retrieval.pageindex_retriever import PageIndexRetriever
 from workflow.graph import run_adaptive_rag
+from workflow.learning_memory import default_learning_memory
 from llm.groq_llm import get_groq_llm, generate_answer
 from utils.citation_formatter import (
     format_citations,
@@ -198,6 +199,8 @@ def _render_chunks(chunks: List[Dict]) -> None:
 def _render_metrics_pills(metrics: Dict[str, Any]) -> None:
     """Display tiny metric pills below an assistant message."""
     pills: List[str] = []
+    if metrics.get("is_learned_route"):
+        pills.append("🧠 Learned Strategy (Memory Fast-Track)")
     if "strategy" in metrics:
         pills.append(f"🎯 Strategy: {str(metrics['strategy']).upper()}")
     if metrics.get("retries", 0) > 0:
@@ -269,7 +272,7 @@ def render_chat_interface(settings: Dict[str, Any]) -> None:
             unsafe_allow_html=True,
         )
 
-    for msg in messages:
+    for idx, msg in enumerate(messages):
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
             # For assistant messages, show extras
@@ -290,6 +293,29 @@ def render_chat_interface(settings: Dict[str, Any]) -> None:
                 if msg.get("chunks"):
                     with st.expander("📦 Retrieved Chunks", expanded=False):
                         _render_chunks(msg["chunks"])
+
+                # User Alignment Feedback (Self-Improving Learning Loop)
+                q_text = msg.get("query")
+                if q_text:
+                    current_fb = msg.get("feedback")
+                    fb_col1, fb_col2, fb_col_info = st.columns([1, 1, 8])
+                    with fb_col1:
+                        if st.button("👍", key=f"btn_up_{idx}", help="Accurate & Grounded (Reinforce this routing trajectory)"):
+                            msg["feedback"] = "positive"
+                            default_learning_memory.record_user_feedback(q_text, is_positive=True)
+                            st.toast("Feedback recorded! RAGNEXUS reinforced this strategy trajectory.")
+                            st.rerun()
+                    with fb_col2:
+                        if st.button("👎", key=f"btn_down_{idx}", help="Needs improvement (Adjust routing for future queries)"):
+                            msg["feedback"] = "negative"
+                            default_learning_memory.record_user_feedback(q_text, is_positive=False)
+                            st.toast("Feedback recorded! RAGNEXUS marked this strategy for adjustment.")
+                            st.rerun()
+                    with fb_col_info:
+                        if current_fb == "positive":
+                            st.caption("✨ *Learned & reinforced as verified trajectory*")
+                        elif current_fb == "negative":
+                            st.caption("⚠️ *Marked for strategy adjustment*")
 
     # ── Chat input ──────────────────────────────────────────────
     user_input: Optional[str] = st.chat_input(
@@ -424,11 +450,13 @@ def _handle_user_message(query: str, settings: Dict[str, Any]) -> None:
         total_time = (end_total - start_total) * 1000  # ms
 
         # ── Assemble metrics ────────────────────────────────────
+        is_learned = final_state.get("is_learned_route", False)
         metrics: Dict[str, Any] = {
             "strategy": strategy,
             "retries": retries,
             "total_time_ms": total_time,
             "num_chunks": len(retrieved_chunks),
+            "is_learned_route": is_learned,
             "diagnostic_trace": diagnostic_trace,
         }
 
@@ -459,9 +487,11 @@ def _handle_user_message(query: str, settings: Dict[str, Any]) -> None:
             {
                 "role": "assistant",
                 "content": answer,
+                "query": query,
                 "citations": citations,
                 "chunks": retrieved_chunks,
                 "metrics": metrics,
+                "feedback": None,
             }
         )
 

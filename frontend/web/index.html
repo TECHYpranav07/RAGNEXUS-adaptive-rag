@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f6f7fb">
   <title>RAGNEXUS · Knowledge workspace</title>
   <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/explorer.css">
   <script type="module" src="/assets/workspace.js"></script>
 </head>
 <body>
@@ -16,6 +17,36 @@
       <button class="nav-item active" data-view="chat" aria-current="page"><span class="nav-symbol" aria-hidden="true">▱</span> Ask documents</button>
       <button class="nav-item" data-view="evaluation"><span class="nav-symbol" aria-hidden="true">▥</span> Evaluation</button>
     </nav>
+      <aside id="library" class="library panel" aria-labelledby="library-heading">
+        <div class="library-heading"><span class="library-icon" aria-hidden="true">▤</span><div><h2 id="library-heading">Document library</h2><p>Sources for this workspace</p></div></div>
+        <form id="upload-form">
+          <label class="dropzone" id="dropzone">
+            <input id="file-input" type="file" accept=".pdf,.docx,.txt" multiple>
+            <span class="upload-icon" aria-hidden="true">↑</span>
+            <strong>Drop documents here</strong>
+            <span>or <span class="browse">browse files</span></span>
+            <small>PDF, DOCX, TXT · up to 200 MB total</small>
+          </label>
+          <ul id="pending-files" class="file-list" aria-label="Files ready to index" hidden></ul>
+          <button class="primary index-button" id="index-files" type="submit" hidden>Index documents</button>
+          <p id="upload-status" class="field-status" role="status" hidden></p>
+        </form>
+        <section id="index-progress" class="index-progress" aria-labelledby="index-progress-title" hidden>
+          <div class="section-heading"><h3 id="index-progress-title">Indexing pipeline</h3></div>
+          <ol id="index-steps" class="index-steps"></ol>
+          <p id="index-announcement" class="sr-only" role="status"></p>
+        </section>
+        <div class="library-section">
+          <div class="section-heading"><h3>Indexed files</h3><span class="count" id="file-count">0</span></div>
+          <div id="empty-library" class="empty-library"><span aria-hidden="true">▧</span><p>No documents indexed</p></div>
+          <ul id="indexed-files" class="file-list" hidden></ul>
+          <button class="text-button" id="clear-library" hidden>Clear library</button>
+        </div>
+        <div class="library-stats">
+          <div><strong id="stat-documents">0</strong><small>Documents</small></div>
+          <div><strong id="stat-chunks">0</strong><small>Chunks</small></div>
+        </div>
+      </aside>
     <div class="sidebar-bottom">
       <button class="nav-item" id="settings-button"><span class="nav-symbol" aria-hidden="true">⚙</span> Settings <span class="nav-end" aria-hidden="true">›</span></button>
       <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection">Connecting…</span></div>
@@ -80,36 +111,10 @@
         <section id="evaluation-results" class="evaluation-results" aria-live="polite" hidden></section>
       </main>
 
-      <aside id="library" class="library panel" aria-labelledby="library-heading">
-        <div class="library-heading"><span class="library-icon" aria-hidden="true">▤</span><div><h2 id="library-heading">Document library</h2><p>Sources for this workspace</p></div></div>
-        <form id="upload-form">
-          <label class="dropzone" id="dropzone">
-            <input id="file-input" type="file" accept=".pdf,.docx,.txt" multiple>
-            <span class="upload-icon" aria-hidden="true">↑</span>
-            <strong>Drop documents here</strong>
-            <span>or <span class="browse">browse files</span></span>
-            <small>PDF, DOCX, TXT · up to 200 MB total</small>
-          </label>
-          <ul id="pending-files" class="file-list" aria-label="Files ready to index" hidden></ul>
-          <button class="primary index-button" id="index-files" type="submit" hidden>Index documents</button>
-          <p id="upload-status" class="field-status" role="status" hidden></p>
-        </form>
-        <section id="index-progress" class="index-progress" aria-labelledby="index-progress-title" hidden>
-          <div class="section-heading"><h3 id="index-progress-title">Indexing pipeline</h3></div>
-          <ol id="index-steps" class="index-steps"></ol>
-          <p id="index-announcement" class="sr-only" role="status"></p>
-        </section>
-        <div class="library-section">
-          <div class="section-heading"><h3>Indexed files</h3><span class="count" id="file-count">0</span></div>
-          <div id="empty-library" class="empty-library"><span aria-hidden="true">▧</span><p>No documents indexed</p></div>
-          <ul id="indexed-files" class="file-list" hidden></ul>
-          <button class="text-button" id="clear-library" hidden>Clear library</button>
-        </div>
-        <div class="library-stats">
-          <div><strong id="stat-documents">0</strong><small>Documents</small></div>
-          <div><strong id="stat-chunks">0</strong><small>Chunks</small></div>
-        </div>
-      </aside>
+      <section id="live" aria-label="Live RAG pipeline">
+        <header class="live-head"><h2>Pipeline explorer</h2><span id="live-status" role="status">Awaiting documents</span></header>
+        <div id="live-body"></div>
+      </section>
 
     </div>
   </div>

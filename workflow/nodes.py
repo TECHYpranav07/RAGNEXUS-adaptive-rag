@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, Optional, Set
 from langchain_core.documents import Document
 
 from workflow.state import RAGGraphState
@@ -12,11 +13,62 @@ from utils.citation_formatter import format_citations
 from llm.groq_llm import format_context, generate_answer
 
 
+_ESCALATION_ORDER: Dict[str, List[str]] = {
+    "bm25": ["hybrid", "vector"],
+    "pageindex": ["hybrid", "vector"],
+    "vector": ["hybrid", "bm25"],
+    "hybrid": ["vector", "bm25"],
+}
+
+_GRADING_STOPWORDS = {
+    "what", "is", "the", "in", "on", "a", "an", "for", "to", "of", "and",
+    "how", "tell", "me", "about", "show", "explain", "describe", "summarize",
+    "summary", "discussed", "mentioned", "paper", "document", "section",
+    "page", "chapter", "part", "added", "does", "are", "this", "that",
+    "there", "please", "can", "you", "give", "find", "which", "where",
+    "when", "why", "with", "from", "into", "have", "been",
+}
+
+
+def _is_strategy_configured(state: RAGGraphState, strategy: str) -> bool:
+    """Check whether the retriever required for a strategy is present in state."""
+    mapping = {
+        "vector": "semantic_retriever",
+        "bm25": "keyword_retriever",
+        "pageindex": "pageindex_retriever",
+        "hybrid": "hybrid_retriever",
+    }
+    key = mapping.get(strategy)
+    return bool(key and state.get(key) is not None)
+
+
 def route_node(state: RAGGraphState) -> RAGGraphState:
-    """Analyze query characteristics and select retrieval strategy."""
+    """Analyze query characteristics, select strategy, and escalate on retries."""
     query = state.get("query", "")
-    strategy, reason, conf = route_query_strategy(query)
+    retry_count = state.get("retry_count", 0)
+    tried = list(state.get("tried_strategies", []))
+
+    strategy, reason, conf = route_query_strategy(
+        query,
+        pageindex_retriever=state.get("pageindex_retriever"),
+    )
     is_learned = "Learned" in reason or "🧠" in reason
+
+    # On retries, escalate to an untried complementary retriever rather than repeating failure
+    if retry_count > 0 and strategy in tried:
+        for candidate in _ESCALATION_ORDER.get(strategy, []):
+            if candidate not in tried and _is_strategy_configured(state, candidate):
+                reason = (
+                    f"Escalated from '{strategy}' to '{candidate}' after insufficient context "
+                    f"on retry {retry_count}."
+                )
+                strategy = candidate
+                conf = 0.78
+                is_learned = False
+                break
+
+    if strategy not in tried:
+        tried.append(strategy)
 
     trace = list(state.get("diagnostic_trace", []))
     trace.append(f"Routing: Strategy selected '{strategy}' (confidence: {conf:.2f}). Reason: {reason}")
@@ -27,6 +79,7 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
         "routing_reason": reason,
         "routing_confidence": conf,
         "is_learned_route": is_learned,
+        "tried_strategies": tried,
         "diagnostic_trace": trace,
     }
 
@@ -89,10 +142,80 @@ def retrieve_node(state: RAGGraphState) -> RAGGraphState:
     }
 
 
+_EXPLICIT_PAGE_NUM_RE = re.compile(
+    r"\b(?:page|pg|p\.?)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)?\s+page\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_ELEM_NUM_RE = re.compile(
+    r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|table|figure|fig\.?|equation|eq\.?)\s*(\d+(?:\.\d+)*)\b"
+    r"|\b(\d+(?:\.\d+)*)(?:st|nd|rd|th)?\s+(?:section|subsection|chapter|part)\b",
+    re.IGNORECASE,
+)
+
+
+def _token_matches_text(token: str, doc_words: Set[str], combined_text: str) -> bool:
+    """Match complete words with singular/plural and bounded spelling tolerance."""
+    if token in doc_words:
+        return True
+    if ("_" in token or "-" in token) and token in combined_text:
+        return True
+    if len(token) >= 4 and token.endswith("s") and token[:-1] in doc_words:
+        return True
+    if len(token) >= 3 and f"{token}s" in doc_words:
+        return True
+    if len(token) >= 5:
+        for word in doc_words:
+            if abs(len(token) - len(word)) <= 2 and SequenceMatcher(None, token, word).ratio() >= 0.80:
+                return True
+    return False
+
+
+def _has_matching_structural_target(
+    query: str,
+    chunks: List[Dict[str, Any]],
+    retrieval_strategy: Optional[str],
+    max_score: float,
+    combined_text: str,
+) -> Optional[str]:
+    """Return a failure reason if an explicit numbered page/section/table target is missing."""
+    page_nums = {
+        int(m[0] or m[1])
+        for m in _EXPLICIT_PAGE_NUM_RE.findall(query)
+        if (m[0] or m[1])
+    }
+    if page_nums:
+        chunk_pages = {
+            c["document"].metadata.get("page_number")
+            for c in chunks
+            if "document" in c and isinstance(c["document"].metadata.get("page_number"), int)
+        }
+        text_match = any(
+            re.search(rf"\b(?:page|pg|p\.?)\s*{p}\b", combined_text)
+            for p in page_nums
+        )
+        if not (page_nums & chunk_pages) and not text_match:
+            return f"No retrieved chunks correspond to requested page(s) {sorted(page_nums)}."
+
+    elem_nums = {
+        (m[0] or m[1])
+        for m in _EXPLICIT_ELEM_NUM_RE.findall(query)
+        if (m[0] or m[1])
+    }
+    if elem_nums:
+        if retrieval_strategy == "pageindex" and max_score >= 0.45:
+            return None
+        has_elem = any(re.search(rf"\b{re.escape(num)}\b", combined_text) for num in elem_nums)
+        if not has_elem:
+            return f"No retrieved chunks match requested structural reference(s) {sorted(elem_nums)}."
+
+    return None
+
+
 def grade_context_node(state: RAGGraphState) -> RAGGraphState:
-    """Grade whether retrieved chunks contain sufficient topical information."""
+    """Grade whether retrieved chunks contain sufficient topical or structural information."""
     query = state.get("query", "").lower()
     chunks = state.get("retrieved_chunks", [])
+    retrieval_strategy = state.get("retrieval_strategy")
     trace = list(state.get("diagnostic_trace", []))
 
     if not chunks:
@@ -104,21 +227,96 @@ def grade_context_node(state: RAGGraphState) -> RAGGraphState:
             "diagnostic_trace": trace,
         }
 
-    # Extract non-stopword query keywords
-    stopwords = {"what", "is", "the", "in", "on", "a", "an", "for", "to", "of", "and", "how", "tell", "me", "about", "show"}
-    query_tokens = [w for w in re.findall(r"\w+", query) if w not in stopwords and len(w) > 2]
+    # Unmatched retrieval fallbacks must never satisfy relevance by default
+    if all(c.get("is_fallback") for c in chunks):
+        reason = "Retrieved chunks are ungrounded fallback candidates with no query match."
+        trace.append(f"Context grading: INADEQUATE. {reason}")
+        return {
+            **state,
+            "context_grade": "inadequate",
+            "grade_reason": reason,
+            "diagnostic_trace": trace,
+        }
 
+    max_score = max((float(c.get("score", 0.0)) for c in chunks), default=0.0)
     combined_text = " ".join(c["document"].page_content.lower() for c in chunks if "document" in c)
-    matched_tokens = [t for t in query_tokens if t in combined_text]
 
-    overlap_ratio = (len(matched_tokens) / len(query_tokens)) if query_tokens else 1.0
+    # Reject explicit out-of-range page/section/table targets before score shortcuts
+    target_query = (state.get("original_query") or query).lower()
+    missing_target_reason = _has_matching_structural_target(
+        target_query, chunks, retrieval_strategy, max_score, combined_text
+    )
+    if missing_target_reason:
+        trace.append(f"Context grading: INADEQUATE. {missing_target_reason}")
+        return {
+            **state,
+            "context_grade": "inadequate",
+            "grade_reason": missing_target_reason,
+            "diagnostic_trace": trace,
+        }
 
-    if overlap_ratio >= 0.3 or not query_tokens:
-        grade = "relevant"
-        reason = f"Context satisfies relevance criteria (keyword overlap: {overlap_ratio:.1%})."
+    # Strategy-aware acceptance for strong structural or dense semantic matches
+    if retrieval_strategy == "pageindex" and max_score >= 0.45:
+        reason = f"Context satisfies structural targeting criteria (PageIndex score: {max_score:.2f})."
+        trace.append(f"Context grading: RELEVANT. {reason}")
+        return {
+            **state,
+            "context_grade": "relevant",
+            "grade_reason": reason,
+            "diagnostic_trace": trace,
+        }
+
+    if retrieval_strategy == "vector" and max_score >= 0.55:
+        reason = f"Context satisfies dense semantic similarity criteria (Vector score: {max_score:.2f})."
+        trace.append(f"Context grading: RELEVANT. {reason}")
+        return {
+            **state,
+            "context_grade": "relevant",
+            "grade_reason": reason,
+            "diagnostic_trace": trace,
+        }
+
+    query_tokens = [
+        w for w in re.findall(r"\w+", query)
+        if w not in _GRADING_STOPWORDS and len(w) > 2
+    ]
+
+    doc_words = set(re.findall(r"[a-z0-9]+", combined_text))
+
+    if query_tokens:
+        matched_tokens = [t for t in query_tokens if _token_matches_text(t, doc_words, combined_text)]
+        overlap_ratio = len(matched_tokens) / len(query_tokens)
+        if overlap_ratio >= 0.3:
+            grade = "relevant"
+            reason = f"Context satisfies relevance criteria (keyword overlap: {overlap_ratio:.1%})."
+        else:
+            grade = "inadequate"
+            reason = f"Context lacks key query terms (keyword overlap only {overlap_ratio:.1%})."
     else:
-        grade = "inadequate"
-        reason = f"Context lacks key query terms (keyword overlap only {overlap_ratio:.1%})."
+        # Handle queries with short/numeric tokens (e.g. "AI", "99") or pure meta phrasing
+        short_tokens = [
+            w for w in re.findall(r"\w+", query)
+            if w not in _GRADING_STOPWORDS and len(w) >= 2
+        ]
+        if short_tokens:
+            matched_short = [t for t in short_tokens if _token_matches_text(t, doc_words, combined_text)]
+            overlap_ratio = len(matched_short) / len(short_tokens)
+            if overlap_ratio >= 0.3:
+                grade = "relevant"
+                reason = f"Context satisfies relevance criteria (short-token overlap: {overlap_ratio:.1%})."
+            else:
+                grade = "inadequate"
+                reason = f"Context lacks key query terms (short-token overlap only {overlap_ratio:.1%})."
+        elif (
+            (retrieval_strategy == "pageindex" and max_score < 0.45)
+            or (retrieval_strategy == "vector" and max_score < 0.55)
+            or (retrieval_strategy == "bm25" and max_score <= 0.0)
+        ):
+            grade = "inadequate"
+            reason = f"No grading tokens matched and {retrieval_strategy} score ({max_score:.2f}) is below threshold."
+        else:
+            grade = "relevant"
+            reason = "Context satisfies relevance criteria for general document query."
 
     trace.append(f"Context grading: {grade.upper()}. {reason}")
 
@@ -148,9 +346,12 @@ def rewrite_query_node(state: RAGGraphState) -> RAGGraphState:
         rewritten = re.sub(pat, "", rewritten, flags=re.IGNORECASE).strip()
 
     if not rewritten or rewritten == query:
-        # Fallback keyword extraction
+        # Fallback keyword extraction while preserving numeric and uppercase identifiers
         words = re.findall(r"\w+", query)
-        rewritten = " ".join(w for w in words if len(w) > 3)
+        rewritten = " ".join(
+            w for w in words
+            if len(w) > 3 or w.isdigit() or (w.isupper() and len(w) >= 2)
+        )
 
     trace.append(f"Query rewrite [Retry {retry_count}]: '{query}' -> '{rewritten}'")
 
@@ -178,9 +379,9 @@ def generate_node(state: RAGGraphState) -> RAGGraphState:
             outcome = "generated"
             trace.append(f"LLM Generation completed in {gen_time:.2f}ms")
         except Exception as exc:
-            answer = f"Error during generation: {exc}"
+            answer = "Answer generation failed. Check your Groq model and API key, then try again."
             outcome = "error"
-            trace.append(f"LLM Generation error: {exc}")
+            trace.append(f"LLM generation failed ({type(exc).__name__})")
     else:
         # Offline or test fallback without live LLM
         answer = f"Answer synthesized from {len(context_docs)} document chunks."
@@ -204,19 +405,26 @@ def verify_grounding_node(state: RAGGraphState) -> RAGGraphState:
     citations = state.get("citations", [])
     trace = list(state.get("diagnostic_trace", []))
 
-    if not citations and "not found" not in answer.lower():
+    if state.get("generation_outcome") == "error":
+        is_grounded = False
+        trace.append("Grounding skipped because generation failed.")
+    elif not citations and "not found" not in answer.lower():
         is_grounded = False
         trace.append("Grounding check: Warning - answer generated without citations")
     else:
         is_grounded = True
         trace.append(f"Grounding check: Verified with {len(citations)} citations")
 
-        # Self-improving update: record successful verified experience into memory
-        if citations:
+        # Self-improving update: record verified relevant experience into memory
+        if (
+            citations
+            and state.get("context_grade") == "relevant"
+            and state.get("generation_outcome") != "error"
+        ):
             try:
                 from workflow.learning_memory import default_learning_memory
                 query_to_learn = state.get("original_query") or state.get("query", "")
-                strategy = state.get("strategy", "hybrid")
+                strategy = state.get("retrieval_strategy") or state.get("strategy", "hybrid")
                 default_learning_memory.record_experience(
                     query=query_to_learn,
                     strategy=strategy,

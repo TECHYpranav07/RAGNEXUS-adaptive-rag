@@ -132,6 +132,72 @@ class LearningMemoryManager:
         self.save_memory(entries)
         return new_entry
 
+    def lookup_strategy_with_meta(
+        self,
+        query: str,
+        min_similarity: float = 0.65,
+    ) -> Tuple[Optional[str], float, Optional[str], Optional[str]]:
+        """Look up past experience recommendation along with its feedback label.
+
+        Returns:
+            Tuple of (recommended_strategy, confidence, matched_query, feedback)
+            or (None, 0.0, None, None) if no memory match.
+        """
+        clean_q = query.strip()
+        if not clean_q:
+            return None, 0.0, None, None
+
+        query_keywords = extract_keywords(clean_q)
+        norm_q = normalize_query(clean_q)
+        entries = self.load_memory()
+
+        best_strategy: Optional[str] = None
+        best_score = 0.0
+        best_match_q: Optional[str] = None
+        best_feedback: Optional[str] = None
+
+        for entry in entries:
+            if entry.get("feedback") == "negative":
+                continue
+
+            entry_norm = entry.get("normalized_query", "")
+            # Exact match shortcut
+            if norm_q == entry_norm:
+                return entry.get("strategy"), 0.95, entry.get("query"), entry.get("feedback")
+
+            # Tightened substring shortcut: avoid short generic phrases hijacking distinct queries
+            if (
+                len(norm_q) > 10
+                and norm_q in entry_norm
+                and (
+                    len(query_keywords) >= 2
+                    or (len(norm_q) / max(len(entry_norm), 1)) >= 0.70
+                )
+            ):
+                return entry.get("strategy"), 0.95, entry.get("query"), entry.get("feedback")
+
+            entry_keywords = set(entry.get("keywords", []))
+            # Require at least 2 meaningful keywords on both sides for fuzzy Jaccard matching
+            if len(query_keywords) < 2 or len(entry_keywords) < 2:
+                continue
+
+            sim = _calculate_similarity(query_keywords, entry_keywords)
+
+            # Boost if positive user feedback exists
+            if entry.get("feedback") == "positive":
+                sim = min(1.0, sim + 0.15)
+
+            if sim > best_score:
+                best_score = sim
+                best_strategy = entry.get("strategy")
+                best_match_q = entry.get("query")
+                best_feedback = entry.get("feedback")
+
+        if best_score >= min_similarity and best_strategy:
+            return best_strategy, round(best_score, 2), best_match_q, best_feedback
+
+        return None, 0.0, None, None
+
     def lookup_strategy(
         self,
         query: str,
@@ -147,44 +213,10 @@ class LearningMemoryManager:
             Tuple of (recommended_strategy, confidence, matched_query)
             or (None, 0.0, None) if no memory match.
         """
-        clean_q = query.strip()
-        if not clean_q:
-            return None, 0.0, None
-
-        query_keywords = extract_keywords(clean_q)
-        norm_q = normalize_query(clean_q)
-        entries = self.load_memory()
-
-        best_strategy: Optional[str] = None
-        best_score = 0.0
-        best_match_q: Optional[str] = None
-
-        for entry in entries:
-            # Skip negative feedback entries
-            if entry.get("feedback") == "negative":
-                continue
-
-            entry_norm = entry.get("normalized_query", "")
-            # Exact match shortcut
-            if norm_q == entry_norm or (len(norm_q) > 10 and norm_q in entry_norm):
-                return entry.get("strategy"), 0.95, entry.get("query")
-
-            entry_keywords = set(entry.get("keywords", []))
-            sim = _calculate_similarity(query_keywords, entry_keywords)
-
-            # Boost if positive user feedback exists
-            if entry.get("feedback") == "positive":
-                sim = min(1.0, sim + 0.15)
-
-            if sim > best_score:
-                best_score = sim
-                best_strategy = entry.get("strategy")
-                best_match_q = entry.get("query")
-
-        if best_score >= min_similarity and best_strategy:
-            return best_strategy, round(best_score, 2), best_match_q
-
-        return None, 0.0, None
+        strategy, conf, match_q, _ = self.lookup_strategy_with_meta(
+            query, min_similarity=min_similarity
+        )
+        return strategy, conf, match_q
 
     def record_user_feedback(self, query: str, is_positive: bool) -> bool:
         """Update user alignment feedback for a query.
