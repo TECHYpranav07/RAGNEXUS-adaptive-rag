@@ -23,6 +23,7 @@ vector_store/index.pkl
 
 # Data uploads
 data/uploads/
+data/learning_memory.json
 
 # IDE
 .vscode/

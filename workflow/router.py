@@ -10,14 +10,16 @@ Analyzes query signals:
 from __future__ import annotations
 
 import re
-from typing import Tuple
+from typing import Optional, Tuple
+from workflow.learning_memory import default_learning_memory
 
 
-def route_query_strategy(query: str) -> Tuple[str, str, float]:
-    """Determine the optimal retrieval strategy based on query signals.
+def route_query_strategy(query: str, use_memory: bool = True) -> Tuple[str, str, float]:
+    """Determine the optimal retrieval strategy based on query signals and learned memory.
 
     Args:
         query: User input query.
+        use_memory: Whether to check self-improving experience memory before heuristics.
 
     Returns:
         A tuple of (strategy_name, reasoning, confidence):
@@ -29,6 +31,16 @@ def route_query_strategy(query: str) -> Tuple[str, str, float]:
     if not clean_q:
         return "hybrid", "Empty query default", 0.5
 
+    # 0. Check Learned Experience Memory (Self-Improving fast-track)
+    if use_memory:
+        learned_strat, conf, matched_q = default_learning_memory.lookup_strategy(clean_q)
+        if learned_strat and conf >= 0.65:
+            return (
+                learned_strat,
+                f"🧠 Learned routing: past experience '{matched_q}' succeeded with {learned_strat} (confidence: {conf:.2f})",
+                conf,
+            )
+
     lower_q = clean_q.lower()
 
     # 1. Structural cues -> PageIndex
@@ -38,10 +50,11 @@ def route_query_strategy(query: str) -> Tuple[str, str, float]:
         r"\b(?:table of contents|appendix|outline|heading|executive summary)\b",
     ]
     for pattern in structural_patterns:
-        if re.search(pattern, lower_q):
+        match = re.search(pattern, lower_q)
+        if match:
             return (
                 "pageindex",
-                f"Query references structural document elements matching pattern '{pattern}'",
+                f"The question refers to “{match.group()}”, a clue to look in the document structure.",
                 0.90,
             )
 

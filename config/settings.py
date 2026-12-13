@@ -29,16 +29,7 @@ TOP_K_BM25: int = 5
 RRF_K: int = 60  # Reciprocal Rank Fusion constant
 
 # --- Groq LLM ---
-GROQ_API_KEY: str = ""
-try:
-    import streamlit as st
-    if "GROQ_API_KEY" in st.secrets:
-        GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
-except Exception:
-    pass
-
-if not GROQ_API_KEY:
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
 GROQ_MODELS: dict[str, str] = {
     "GPT-OSS 120B": "openai/gpt-oss-120b",
     "GPT-OSS 20B": "openai/gpt-oss-20b",

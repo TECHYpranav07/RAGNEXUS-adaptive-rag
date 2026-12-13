@@ -4,7 +4,11 @@
 # ============================================
 
 # --- Core Framework ---
-streamlit>=1.30.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.18
+markdown-it-py>=3.0.0
+langgraph>=0.2.0
 langchain>=0.2.0
 langchain-community>=0.2.0
 langchain-groq>=0.1.0
@@ -28,9 +32,8 @@ tiktoken>=0.5.0
 ragas>=0.1.0
 datasets>=2.14.0
 
-# --- Data & Visualization ---
+# --- Data ---
 pandas>=2.0.0
-plotly>=5.18.0
 
 # --- Environment ---
 python-dotenv>=1.0.0

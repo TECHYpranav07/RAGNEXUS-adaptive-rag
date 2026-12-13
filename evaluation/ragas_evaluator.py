@@ -40,6 +40,18 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 RAGAS_IMPORT_ERROR: Optional[str] = None
 try:
+    import sys
+    import types
+
+    # Compatibility shim: ragas 0.4.3 references deprecated vertexai module
+    if "langchain_community.chat_models.vertexai" not in sys.modules:
+        try:
+            from langchain_community.chat_models.vertexai import ChatVertexAI
+        except (ImportError, ModuleNotFoundError):
+            _mod = types.ModuleType("langchain_community.chat_models.vertexai")
+            _mod.ChatVertexAI = None
+            sys.modules["langchain_community.chat_models.vertexai"] = _mod
+
     from ragas import evaluate as ragas_evaluate
     from ragas.metrics import (
         answer_relevancy,
@@ -145,7 +157,7 @@ def evaluate_rag(
         return _evaluate_with_ragas(questions, answers, contexts, ground_truths, llm)
     else:
         reason = f"RAGAS is unavailable: {RAGAS_IMPORT_ERROR or 'library not installed or dependency conflict'}"
-        return _unavailable_evaluation(questions, answers, reason=reason)
+        return _unavailable_evaluation(questions, answers, ground_truths, contexts, reason=reason)
 
 
 # ===================================================================
@@ -182,7 +194,18 @@ def _evaluate_with_ragas(
         "metrics": metrics,
     }
     if llm is not None:
-        eval_kwargs["llm"] = llm
+        try:
+            from ragas.llms import LangchainLLMWrapper
+            eval_kwargs["llm"] = LangchainLLMWrapper(llm)
+        except Exception:
+            eval_kwargs["llm"] = llm
+
+    try:
+        from ragas.embeddings import LangchainEmbeddingsWrapper
+        from embeddings.embedding_manager import get_embedding_model
+        eval_kwargs["embeddings"] = LangchainEmbeddingsWrapper(get_embedding_model())
+    except Exception as emb_err:
+        logger.warning("Could not initialize local embeddings for RAGAS: %s", emb_err)
 
     # Run evaluation
     try:
@@ -190,7 +213,7 @@ def _evaluate_with_ragas(
     except Exception as exc:
         logger.error("RAGAS evaluation failed: %s.", exc)
         return _unavailable_evaluation(
-            questions, answers, reason=f"RAGAS execution failed: {exc}"
+            questions, answers, ground_truths, contexts, reason=f"RAGAS execution failed: {exc}"
         )
 
     # ---- Parse per-question scores -----------------------------------------
@@ -201,7 +224,12 @@ def _evaluate_with_ragas(
     result_df = ragas_result.to_pandas()
 
     for idx in range(len(questions)):
-        row: Dict[str, Any] = {"question": questions[idx], "answer": answers[idx]}
+        row: Dict[str, Any] = {
+            "question": questions[idx],
+            "answer": answers[idx],
+            "ground_truth": ground_truths[idx] if idx < len(ground_truths) else "",
+            "contexts": contexts[idx] if idx < len(contexts) else [],
+        }
         for metric_name in metric_names:
             val = result_df[metric_name].iloc[idx]
             row[metric_name] = float(val) if pd.notnull(val) else None
@@ -212,6 +240,16 @@ def _evaluate_with_ragas(
     for metric_name in metric_names:
         valid_series = pd.to_numeric(result_df[metric_name], errors="coerce").dropna()
         aggregate[metric_name] = float(valid_series.mean()) if not valid_series.empty else None
+
+    # If no valid scores could be computed (e.g. invalid/missing LLM credentials), report unavailable
+    if all(v is None for v in aggregate.values()):
+        return _unavailable_evaluation(
+            questions,
+            answers,
+            ground_truths,
+            contexts,
+            reason="RAGAS execution completed but yielded no valid scores (missing or unauthorized LLM credentials).",
+        )
 
     return {
         "per_question": per_question,
@@ -229,6 +267,8 @@ def _evaluate_with_ragas(
 def _unavailable_evaluation(
     questions: List[str],
     answers: List[str],
+    ground_truths: Optional[List[str]] = None,
+    contexts: Optional[List[List[str]]] = None,
     reason: str = "RAGAS is unavailable.",
 ) -> Dict[str, Any]:
     """Return explicit unavailable status without fabricating mock scores."""
@@ -245,6 +285,8 @@ def _unavailable_evaluation(
         row: Dict[str, Any] = {
             "question": question,
             "answer": answers[idx] if idx < len(answers) else "",
+            "ground_truth": ground_truths[idx] if ground_truths and idx < len(ground_truths) else "",
+            "contexts": contexts[idx] if contexts and idx < len(contexts) else [],
             "status": "unavailable",
         }
         for metric_name in metric_names:

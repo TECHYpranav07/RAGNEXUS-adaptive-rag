@@ -16,6 +16,7 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
     """Analyze query characteristics and select retrieval strategy."""
     query = state.get("query", "")
     strategy, reason, conf = route_query_strategy(query)
+    is_learned = "Learned" in reason or "🧠" in reason
 
     trace = list(state.get("diagnostic_trace", []))
     trace.append(f"Routing: Strategy selected '{strategy}' (confidence: {conf:.2f}). Reason: {reason}")
@@ -25,6 +26,7 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
         "strategy": strategy,
         "routing_reason": reason,
         "routing_confidence": conf,
+        "is_learned_route": is_learned,
         "diagnostic_trace": trace,
     }
 
@@ -36,23 +38,28 @@ def retrieve_node(state: RAGGraphState) -> RAGGraphState:
     trace = list(state.get("diagnostic_trace", []))
 
     retrieved_chunks: List[Dict[str, Any]] = []
+    retrieval_strategy = None
 
     if strategy == "pageindex" and state.get("pageindex_retriever"):
+        retrieval_strategy = "pageindex"
         retriever = state["pageindex_retriever"]
         retrieved_chunks = retriever.retrieve(query, top_k=5)
         trace.append(f"Retrieved {len(retrieved_chunks)} chunks via PageIndex")
 
     elif strategy == "bm25" and state.get("keyword_retriever"):
+        retrieval_strategy = "bm25"
         retriever = state["keyword_retriever"]
         retrieved_chunks = retriever.retrieve(query, top_k=5)
         trace.append(f"Retrieved {len(retrieved_chunks)} chunks via BM25 Keyword Search")
 
     elif strategy == "vector" and state.get("semantic_retriever"):
+        retrieval_strategy = "vector"
         retriever = state["semantic_retriever"]
         retrieved_chunks = retriever.retrieve(query, top_k=5)
         trace.append(f"Retrieved {len(retrieved_chunks)} chunks via Vector Semantic Search")
 
     elif state.get("hybrid_retriever"):
+        retrieval_strategy = "hybrid"
         retriever = state["hybrid_retriever"]
         raw_ret = retriever.retrieve(query, top_k_final=5)
         if isinstance(raw_ret, tuple):
@@ -64,6 +71,7 @@ def retrieve_node(state: RAGGraphState) -> RAGGraphState:
         trace.append(f"Retrieved {len(retrieved_chunks)} chunks via Hybrid RRF{time_info}")
 
     elif state.get("semantic_retriever"):
+        retrieval_strategy = "vector"
         retriever = state["semantic_retriever"]
         retrieved_chunks = retriever.retrieve(query, top_k=5)
         trace.append(f"Retriever fallback: {len(retrieved_chunks)} chunks via Semantic Search")
@@ -75,6 +83,7 @@ def retrieve_node(state: RAGGraphState) -> RAGGraphState:
     return {
         **state,
         "retrieved_chunks": retrieved_chunks,
+        "retrieval_strategy": retrieval_strategy,
         "context_text": context_text,
         "diagnostic_trace": trace,
     }
@@ -166,13 +175,16 @@ def generate_node(state: RAGGraphState) -> RAGGraphState:
     if llm is not None:
         try:
             answer, gen_time = generate_answer(query, context_docs, llm)
+            outcome = "generated"
             trace.append(f"LLM Generation completed in {gen_time:.2f}ms")
         except Exception as exc:
             answer = f"Error during generation: {exc}"
+            outcome = "error"
             trace.append(f"LLM Generation error: {exc}")
     else:
         # Offline or test fallback without live LLM
         answer = f"Answer synthesized from {len(context_docs)} document chunks."
+        outcome = "offline"
         trace.append("Generation synthesized in offline mode")
 
     citations = format_citations(chunks)
@@ -180,6 +192,7 @@ def generate_node(state: RAGGraphState) -> RAGGraphState:
     return {
         **state,
         "answer": answer,
+        "generation_outcome": outcome,
         "citations": citations,
         "diagnostic_trace": trace,
     }
@@ -197,6 +210,24 @@ def verify_grounding_node(state: RAGGraphState) -> RAGGraphState:
     else:
         is_grounded = True
         trace.append(f"Grounding check: Verified with {len(citations)} citations")
+
+        # Self-improving update: record successful verified experience into memory
+        if citations:
+            try:
+                from workflow.learning_memory import default_learning_memory
+                query_to_learn = state.get("original_query") or state.get("query", "")
+                strategy = state.get("strategy", "hybrid")
+                default_learning_memory.record_experience(
+                    query=query_to_learn,
+                    strategy=strategy,
+                    score=0.90,
+                    is_grounded=True,
+                    citations_count=len(citations),
+                    feedback="auto",
+                )
+                trace.append("Learning Memory: Auto-recorded verified trajectory for future routing optimization")
+            except Exception as mem_err:
+                trace.append(f"Learning Memory notice: {mem_err}")
 
     return {
         **state,

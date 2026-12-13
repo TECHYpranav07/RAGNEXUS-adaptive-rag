@@ -1,1 +1,1 @@
-"""Streamlit frontend components for Knowledge Copilot."""
+"""RAGNEXUS browser workspace and its HTTP API."""

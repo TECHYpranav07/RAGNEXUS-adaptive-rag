@@ -3,7 +3,7 @@
   <p align="center"><strong>Adaptive Knowledge Retrieval and Reasoning System</strong></p>
   <p align="center">
     <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python">
-    <img src="https://img.shields.io/badge/Streamlit-1.30+-FF4B4B?logo=streamlit&logoColor=white" alt="Streamlit">
+    <img src="https://img.shields.io/badge/FastAPI-Web_API-009688?logo=fastapi&logoColor=white" alt="FastAPI">
     <img src="https://img.shields.io/badge/LangGraph-Stateful_Workflows-FF9800" alt="LangGraph">
     <img src="https://img.shields.io/badge/LangChain-0.2+-1C3C3C?logo=langchain&logoColor=white" alt="LangChain">
     <img src="https://img.shields.io/badge/FAISS-Dense_Search-0467DF" alt="FAISS">
@@ -89,7 +89,7 @@ flowchart TD
 | **Hybrid RRF Fusion** | `retrieval/hybrid_retriever.py` | Fuses dense vector scores with sparse BM25 rankings using Reciprocal Rank Fusion ($k=60$). |
 | **4-Way Benchmark Suite** | `evaluation/benchmark_suite.py` | Evaluates Vector, BM25, PageIndex, and Hybrid pipelines under identical top-k parameters with latency and overlap analytics. |
 | **Honest RAGAS Integration** | `evaluation/ragas_evaluator.py` | Computes real metrics when dependencies are present; honestly reports `"unavailable"` status when imports or credentials fail—never fabricates mock scores. |
-| **Interactive Streamlit UI** | `frontend/` | Premium dark interface with real-time routing badges, diagnostic trace expanders, and Plotly benchmark visualizations. |
+| **Document workspace** | `frontend/web/` | Responsive browser interface with document upload, a citation-enabled chat, routing diagnostics, and evaluation reports. |
 
 ---
 
@@ -97,7 +97,7 @@ flowchart TD
 
 ```
 RAG_UPDATE/
-├── app.py                          # 🚀 Main Streamlit application entry point
+├── app.py                          # 🚀 FastAPI application entry point
 ├── requirements.txt                # 📦 Python project dependencies
 ├── .env.example                    # 🔑 Environment variable template
 ├── README.md                       # 📖 System documentation
@@ -138,10 +138,9 @@ RAG_UPDATE/
 │   └── benchmark_suite.py          # 🏆 4-Way comparative benchmark engine & exports
 │
 ├── frontend/
-│   ├── sidebar.py                  # 📁 File upload & pipeline status panel
-│   ├── chat_interface.py           # 💬 Adaptive chat interface with strategy pills & traces
-│   ├── evaluation_dashboard.py     # 📊 Evaluation tabs (RAGAS, LLM vs RAG, 4-Way Benchmark)
-│   └── metrics_display.py          # 📈 Token & timing metrics cards
+│   ├── api.py                      # HTTP endpoints for the browser workspace
+│   ├── workspace.py                # Indexing, retrieval, and evaluation operations
+│   └── web/                        # HTML, CSS, and JavaScript interface
 │
 └── tests/
     ├── test_ingestion.py           # 🧪 Parser, cleaner, and chunker tests
@@ -190,14 +189,16 @@ Edit `.env` and set your key:
 ```env
 GROQ_API_KEY="gsk_your_groq_api_key_here"
 ```
-*(Alternatively, enter your key interactively in the Streamlit sidebar under Model Settings).*
+You can also enter your key under **Settings** in the browser. A key entered there lasts until the page reloads. If your previous setup used `.streamlit/secrets.toml`, copy the key into `.env`.
 
-### 4. Run the Streamlit Application
+### 4. Run the application
 
 ```bash
-streamlit run app.py
+python app.py
 ```
-Open **http://localhost:8501** in your browser.
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser. Drop PDF, DOCX, or TXT files into **Document library**, then select **Index documents**. Open **Evaluation** to load sample cases or import a JSON test set.
+
+The first indexing run may download the embedding model. The document index and conversation are held in memory for the browser session and are cleared when the server restarts.
 
 ---
 

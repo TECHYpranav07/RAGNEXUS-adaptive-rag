@@ -81,6 +81,8 @@ def run_adaptive_rag(
     hybrid_retriever: Any = None,
     llm: Any = None,
     max_retries: int = 2,
+    *,
+    include_steps: bool = False,
 ) -> RAGGraphState:
     """Convenience runner for executing the compiled adaptive graph.
 
@@ -92,6 +94,7 @@ def run_adaptive_rag(
         hybrid_retriever: HybridRetriever instance.
         llm: ChatGroq or compatible LLM instance.
         max_retries: Maximum permitted retries (default 2).
+        include_steps: Include the ordered node results for the UI.
 
     Returns:
         Final RAGGraphState containing answer, citations, strategy, and diagnostics.
@@ -112,5 +115,44 @@ def run_adaptive_rag(
         "llm": llm,
     }
 
-    final_state = graph.invoke(initial_state)
+    if not include_steps:
+        return graph.invoke(initial_state)
+
+    final_state = initial_state.copy()
+    path: list[dict[str, Any]] = [{"node": "question", "query": query}]
+    for update in graph.stream(initial_state, stream_mode="updates"):
+        for node, values in update.items():
+            final_state.update(values)
+            path.append(describe_step(node, final_state))
+    final_state["path"] = path
     return final_state
+
+
+def describe_step(node: str, state: RAGGraphState) -> dict[str, Any]:
+    """Expose the fields needed to explain a node without its runtime objects."""
+    step: dict[str, Any] = {"node": node, "attempt": state.get("retry_count", 0) + 1}
+    if node == "route":
+        step.update(strategy=state["strategy"], reason=state["routing_reason"],
+                    confidence=state["routing_confidence"])
+    elif node == "retrieve":
+        passages = []
+        for hit in state.get("retrieved_chunks", []):
+            document = hit.get("document")
+            if document is not None:
+                passages.append({
+                    "source": document.metadata.get("source", "Document"),
+                    "page": document.metadata.get("page_number"),
+                    "text": document.page_content,
+                })
+        step.update(strategy=state.get("retrieval_strategy"), passages=passages)
+    elif node == "grade_context":
+        step.update(grade=state["context_grade"], reason=state["grade_reason"])
+    elif node == "rewrite_query":
+        step.update(previous=state["query_history"][-1], query=state["query"])
+    elif node == "generate":
+        step["outcome"] = state["generation_outcome"]
+    elif node == "verify_grounding":
+        step.update(citations=len(state.get("citations", [])), grounded=state.get("is_grounded", False))
+    elif node == "fallback":
+        step["reason"] = state["answer"]
+    return step

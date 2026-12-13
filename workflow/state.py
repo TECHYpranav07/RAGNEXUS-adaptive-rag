@@ -22,6 +22,7 @@ class RAGGraphState(TypedDict, total=False):
 
     # Retrieval
     retrieved_chunks: List[Dict[str, Any]]
+    retrieval_strategy: Optional[str]
     context_text: str
 
     # Context Grading & Retries
@@ -35,6 +36,8 @@ class RAGGraphState(TypedDict, total=False):
     citations: List[Dict[str, Any]]
     is_grounded: bool
     diagnostic_trace: List[str]
+    generation_outcome: str
+    path: List[Dict[str, Any]]
 
     # Shared runtime references
     semantic_retriever: Any

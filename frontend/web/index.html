@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fb">
+  <title>RAGNEXUS · Knowledge workspace</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/workspace.js"></script>
+</head>
+<body>
+  <aside class="sidebar" aria-label="Workspace navigation">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong>RAGNEXUS</strong><small>Knowledge workspace</small></div></div>
+    <button class="new-chat" id="new-chat"><span aria-hidden="true">＋</span> New conversation</button>
+    <nav aria-label="Views">
+      <button class="nav-item active" data-view="chat" aria-current="page"><span class="nav-symbol" aria-hidden="true">▱</span> Ask documents</button>
+      <button class="nav-item" data-view="evaluation"><span class="nav-symbol" aria-hidden="true">▥</span> Evaluation</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <button class="nav-item" id="settings-button"><span class="nav-symbol" aria-hidden="true">⚙</span> Settings <span class="nav-end" aria-hidden="true">›</span></button>
+      <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection">Connecting…</span></div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong id="current-view">Ask documents</strong></div>
+      <div class="top-actions">
+        <button id="toggle-library" class="outline-button" aria-controls="library" aria-expanded="false" hidden>Documents</button>
+        <a id="export" class="outline-button" href="/api/chat/export" hidden><span aria-hidden="true">↓</span> Export chat</a>
+      </div>
+    </header>
+
+    <div class="board">
+      <main id="chat-view" class="chat-panel panel">
+        <div id="chat-scroll" class="chat-scroll">
+          <section id="welcome" class="welcome" aria-labelledby="chat-heading">
+            <div class="hero">
+              <div class="hero-copy">
+                <span class="eyebrow"><span class="dot"></span> DOCUMENT CHAT</span>
+                <h1 id="chat-heading">Explore your<br>documents.</h1>
+                <p>Ask a question, find the relevant passages, and see exactly where your answer came from.</p>
+              </div>
+              <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><i></i><b></b><em></em><span></span></div>
+            </div>
+            <div class="suggestions">
+              <h2>Try asking</h2>
+              <div class="suggestion-grid">
+                <button class="suggestion" data-prompt="Summarize the key points in my documents."><span class="suggestion-icon" aria-hidden="true">≡</span><span><strong>Summarize the key points</strong><small>Get the main ideas in a few lines</small></span><span class="tile-arrow" aria-hidden="true">↗</span></button>
+                <button class="suggestion" data-prompt="Which sections should I read first, and why?"><span class="suggestion-icon lavender" aria-hidden="true">⌑</span><span><strong>Find the important sections</strong><small>Know where to start reading</small></span><span class="tile-arrow" aria-hidden="true">↗</span></button>
+              </div>
+            </div>
+          </section>
+          <div id="messages" class="messages" role="log" aria-label="Conversation" hidden></div>
+        </div>
+        <form id="composer" class="composer">
+          <div class="composer-box">
+            <label class="sr-only" for="question">Question about your documents</label>
+            <textarea id="question" rows="1" maxlength="6000" placeholder="Ask a question about your documents…"></textarea>
+            <button id="send" class="send" aria-label="Send question" type="submit">↑</button>
+          </div>
+          <div class="composer-meta"><span id="composer-status" role="status">Index a document to get started.</span><span class="shortcut">Enter to send</span></div>
+        </form>
+      </main>
+
+      <main id="evaluation-view" class="evaluation panel" hidden>
+        <header class="evaluation-header">
+          <span class="eyebrow"><span class="dot"></span> RETRIEVAL & QUALITY</span>
+          <h1>Evaluation</h1>
+          <p>Run the same questions across retrieval strategies and review the results.</p>
+        </header>
+        <form id="evaluation-form" class="evaluation-form">
+          <label>Evaluation type<select id="evaluation-mode"><option value="benchmark">Four-way retrieval benchmark</option><option value="ragas">RAGAS quality assessment</option><option value="comparison">Direct LLM vs. Hybrid RAG</option></select></label>
+          <label id="pipeline-field" hidden>Retrieval pipeline<select id="evaluation-pipeline"><option value="adaptive">Adaptive routing</option><option value="vector">Vector</option><option value="bm25">BM25</option><option value="pageindex">PageIndex</option><option value="hybrid">Hybrid</option></select></label>
+          <label class="check-field" id="generate-field"><input id="generate-answers" type="checkbox"> Generate answers alongside benchmark results</label>
+          <div class="dataset-actions"><button class="outline-button" id="sample-cases" type="button">Load sample questions</button><label class="outline-button file-button"><input type="file" id="dataset-file" accept=".json,application/json"> Import JSON</label></div>
+          <label>Test cases <textarea id="test-cases" rows="5" spellcheck="false" placeholder='[{"question": "…", "ground_truth": "…"}]'></textarea></label>
+          <div class="run-row"><button type="submit" class="primary" id="run-evaluation">Run evaluation</button><span class="muted" id="evaluation-status" role="status"></span></div>
+        </form>
+        <section id="evaluation-results" class="evaluation-results" aria-live="polite" hidden></section>
+      </main>
+
+      <aside id="library" class="library panel" aria-labelledby="library-heading">
+        <div class="library-heading"><span class="library-icon" aria-hidden="true">▤</span><div><h2 id="library-heading">Document library</h2><p>Sources for this workspace</p></div></div>
+        <form id="upload-form">
+          <label class="dropzone" id="dropzone">
+            <input id="file-input" type="file" accept=".pdf,.docx,.txt" multiple>
+            <span class="upload-icon" aria-hidden="true">↑</span>
+            <strong>Drop documents here</strong>
+            <span>or <span class="browse">browse files</span></span>
+            <small>PDF, DOCX, TXT · up to 200 MB total</small>
+          </label>
+          <ul id="pending-files" class="file-list" aria-label="Files ready to index" hidden></ul>
+          <button class="primary index-button" id="index-files" type="submit" hidden>Index documents</button>
+          <p id="upload-status" class="field-status" role="status" hidden></p>
+        </form>
+        <section id="index-progress" class="index-progress" aria-labelledby="index-progress-title" hidden>
+          <div class="section-heading"><h3 id="index-progress-title">Indexing pipeline</h3></div>
+          <ol id="index-steps" class="index-steps"></ol>
+          <p id="index-announcement" class="sr-only" role="status"></p>
+        </section>
+        <div class="library-section">
+          <div class="section-heading"><h3>Indexed files</h3><span class="count" id="file-count">0</span></div>
+          <div id="empty-library" class="empty-library"><span aria-hidden="true">▧</span><p>No documents indexed</p></div>
+          <ul id="indexed-files" class="file-list" hidden></ul>
+          <button class="text-button" id="clear-library" hidden>Clear library</button>
+        </div>
+        <div class="library-stats">
+          <div><strong id="stat-documents">0</strong><small>Documents</small></div>
+          <div><strong id="stat-chunks">0</strong><small>Chunks</small></div>
+        </div>
+      </aside>
+
+    </div>
+  </div>
+
+  <dialog id="path-inspector" class="path-inspector" aria-labelledby="path-heading">
+    <header class="path-heading">
+      <div><h2 id="path-heading">Retrieval path</h2><p>Explore how this answer was produced.</p></div>
+      <button class="outline-button" id="close-path" type="button" aria-label="Close retrieval path">Close</button>
+    </header>
+    <div id="path-content"></div>
+  </dialog>
+
+  <dialog id="settings" class="dialog">
+    <form id="settings-form">
+      <div class="dialog-heading"><div><h2>Workspace settings</h2><p>Choose a model and tune how documents are indexed.</p></div><button type="button" class="icon-button" data-close="settings" aria-label="Close settings">×</button></div>
+      <label>Groq API key<input id="api-key" type="password" autocomplete="off" maxlength="500" placeholder="Enter your Groq API key"></label>
+      <p id="key-hint" class="muted"></p>
+      <div class="model-row"><label>Groq model<select id="model"></select></label><button id="load-models" type="button" class="outline-button">Refresh models</button></div>
+      <div class="setting-grid">
+        <label>Chunk size <small>characters</small><input id="chunk-size" type="number" min="200" max="1000" required></label>
+        <label>Chunk overlap <small>characters</small><input id="chunk-overlap" type="number" min="0" max="200" required></label>
+        <label>Evaluation top K<input id="top-k" type="number" min="1" max="20" required></label>
+      </div>
+      <p id="settings-status" class="field-status" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" class="outline-button" data-close="settings">Cancel</button><button class="primary" type="submit">Save settings</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm" class="dialog confirm-dialog">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-description"></p>
+      <div class="dialog-actions"><button class="outline-button" value="cancel" autofocus>Cancel</button><button class="primary" id="confirm-action" value="confirm">Continue</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
