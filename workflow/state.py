@@ -21,6 +21,7 @@ class RAGGraphState(TypedDict, total=False):
     routing_confidence: float
     is_learned_route: bool
     tried_strategies: List[str]
+    record_memory: bool
 
     # Retrieval
     retrieved_chunks: List[Dict[str, Any]]

@@ -101,10 +101,10 @@
           <p>Run the same questions across retrieval strategies and review the results.</p>
         </header>
         <form id="evaluation-form" class="evaluation-form">
-          <label>Evaluation type<select id="evaluation-mode"><option value="benchmark">Four-way retrieval benchmark</option><option value="ragas">RAGAS quality assessment</option><option value="comparison">Direct LLM vs. Hybrid RAG</option></select></label>
+          <label>Evaluation type<select id="evaluation-mode"><option value="benchmark">Four-way retrieval benchmark</option><option value="deterministic">Deterministic RAGAS-style evaluation</option><option value="ragas">RAGAS quality assessment</option><option value="comparison">Direct LLM vs. Hybrid RAG</option></select></label>
           <label id="pipeline-field" hidden>Retrieval pipeline<select id="evaluation-pipeline"><option value="adaptive">Adaptive routing</option><option value="vector">Vector</option><option value="bm25">BM25</option><option value="pageindex">PageIndex</option><option value="hybrid">Hybrid</option></select></label>
-          <label class="check-field" id="generate-field"><input id="generate-answers" type="checkbox"> Generate answers alongside benchmark results</label>
-          <div class="dataset-actions"><button class="outline-button" id="sample-cases" type="button">Load sample questions</button><label class="outline-button file-button"><input type="file" id="dataset-file" accept=".json,application/json"> Import JSON</label></div>
+          <label class="check-field" id="generate-field"><input id="generate-answers" type="checkbox"> Generate answers alongside retrieval results</label>
+          <div class="dataset-actions"><button class="outline-button" id="generate-ground-truth" type="button">Generate ground truth</button><button class="outline-button" id="sample-cases" type="button">Load sample questions</button><label class="outline-button file-button"><input type="file" id="dataset-file" accept=".json,application/json"> Import JSON</label></div>
           <label>Test cases <textarea id="test-cases" rows="5" spellcheck="false" placeholder='[{"question": "…", "ground_truth": "…"}]'></textarea></label>
           <div class="run-row"><button type="submit" class="primary" id="run-evaluation">Run evaluation</button><span class="muted" id="evaluation-status" role="status"></span></div>
         </form>

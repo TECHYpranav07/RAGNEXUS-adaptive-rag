@@ -50,6 +50,7 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
 
     strategy, reason, conf = route_query_strategy(
         query,
+        use_memory=state.get("record_memory", True),
         pageindex_retriever=state.get("pageindex_retriever"),
     )
     is_learned = "Learned" in reason or "🧠" in reason
@@ -417,7 +418,8 @@ def verify_grounding_node(state: RAGGraphState) -> RAGGraphState:
 
         # Self-improving update: record verified relevant experience into memory
         if (
-            citations
+            state.get("record_memory", True)
+            and citations
             and state.get("context_grade") == "relevant"
             and state.get("generation_outcome") != "error"
         ):

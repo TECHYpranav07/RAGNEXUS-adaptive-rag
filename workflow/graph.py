@@ -84,6 +84,7 @@ def run_adaptive_rag(
     *,
     include_steps: bool = False,
     on_step=None,
+    record_memory: bool = True,
 ) -> RAGGraphState:
     """Convenience runner for executing the compiled adaptive graph.
 
@@ -107,6 +108,7 @@ def run_adaptive_rag(
         "original_query": query,
         "query_history": [],
         "tried_strategies": [],
+        "record_memory": record_memory,
         "retry_count": 0,
         "max_retries": max_retries,
         "diagnostic_trace": [f"Initiated adaptive RAG for query: '{query}'"],

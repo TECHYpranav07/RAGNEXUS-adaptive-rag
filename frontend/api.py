@@ -50,10 +50,22 @@ class Feedback(BaseModel):
 class TestCase(BaseModel):
     question: str = Field(min_length=1, max_length=6000)
     ground_truth: str = Field(default="", max_length=12000)
+    case_id: str | None = Field(default=None, max_length=100)
+    category: str | None = Field(default=None, max_length=40)
+    expected_strategy: str | None = Field(default=None, max_length=40)
+    reference_answer: str | None = Field(default=None, max_length=12000)
+    expected_chunk_ids: list[str] | None = None
+    expected_pages: list[int] | None = None
+    expected_sources: list[str] | None = None
+    expected_terms: list[str] | None = None
+
+
+class GenerateGroundTruthRequest(BaseModel):
+    max_per_category: int = Field(default=3, ge=1, le=10)
 
 
 class Evaluation(ModelOptions):
-    mode: Literal["benchmark", "ragas", "comparison"]
+    mode: Literal["benchmark", "deterministic", "ragas", "comparison"]
     pipeline: Literal["adaptive", "vector", "bm25", "pageindex", "hybrid"] = "adaptive"
     top_k: int = Field(default=TOP_K_SEMANTIC, ge=1, le=20)
     generate_answers: bool = False
@@ -266,13 +278,30 @@ def sample_cases() -> list:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@router.post("/evaluation/generate")
+def generate_ground_truth(
+    request: Request,
+    options: GenerateGroundTruthRequest | None = None,
+) -> dict:
+    workspace = workspace_for(request)
+    max_per_category = options.max_per_category if options else 3
+    with workspace.lock:
+        corpus = require_corpus(workspace)
+        cases = corpus.generate_ground_truth(max_per_category=max_per_category)
+        counts: dict[str, int] = {}
+        for case in cases:
+            cat = case.get("category", "other")
+            counts[cat] = counts.get(cat, 0) + 1
+        return {"cases": cases, "total": len(cases), "counts": counts}
+
+
 @router.post("/evaluation")
 def run_evaluation(request: Request, settings: Evaluation) -> dict:
     workspace = workspace_for(request)
     with workspace.lock:
         corpus = require_corpus(workspace)
         llm = None
-        if settings.mode != "benchmark" or settings.generate_answers:
+        if settings.mode in ("ragas", "comparison") or settings.generate_answers:
             llm = require_llm(settings)
         try:
             return evaluate(

@@ -51,7 +51,7 @@ function status(id, message, isError = false) {
 
 function setBusy(busy) {
   state.busy = busy;
-  for (const id of ["index-files", "clear-library", "new-chat", "send", "run-evaluation"]) {
+  for (const id of ["index-files", "clear-library", "new-chat", "send", "run-evaluation", "generate-ground-truth"]) {
     $(id).disabled = busy;
   }
 }
@@ -449,8 +449,8 @@ function saveSettings(event) {
 
 function updateEvaluationMode() {
   const mode = $("evaluation-mode").value;
-  $("pipeline-field").hidden = mode !== "ragas";
-  $("generate-field").hidden = mode !== "benchmark";
+  $("pipeline-field").hidden = mode !== "ragas" && mode !== "deterministic";
+  $("generate-field").hidden = mode !== "benchmark" && mode !== "deterministic";
 }
 
 function resultTable(columns, rows) {
@@ -474,20 +474,58 @@ function resultTable(columns, rows) {
 }
 
 const formatScore = (number) => typeof number === "number" ? number.toFixed(3) : "Unavailable";
+const formatPercent = (number) => typeof number === "number" ? (number * 100).toFixed(1) + "%" : "—";
 const metricName = (name) => name.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
 function reportResults(mode, result) {
   const target = $("evaluation-results");
   target.replaceChildren(make("h2", "Results"));
   if (mode === "benchmark") {
+    const entries = Object.entries(result.summary);
+    const hasAnswers = entries.some(([, score]) => typeof score.avg_answer_correctness === "number");
+    const columns = ["Strategy", "Avg. latency", "Precision@K", "Recall@K", "Fact F1"];
+    if (hasAnswers) columns.push("Answer F1", "Faithfulness");
+    columns.push("Ref. overlap", "Errors");
+
+    const rows = entries.map(([route, score]) => {
+      const row = [
+        routes[route] || route,
+        score.avg_retrieval_time_ms + " ms",
+        formatPercent(score.avg_precision_at_k),
+        formatPercent(score.avg_recall_at_k),
+        formatPercent(score.avg_fact_f1),
+      ];
+      if (hasAnswers) {
+        row.push(formatPercent(score.avg_answer_correctness), formatPercent(score.avg_faithfulness));
+      }
+      row.push(formatPercent(score.avg_ground_truth_overlap), score.error_count);
+      return row;
+    });
+
+    const summaryMeta = [result.total_test_cases + " questions", result.report];
+    if (result.routing_summary) {
+      summaryMeta.push(
+        "Adaptive router accuracy: "
+        + formatPercent(result.routing_summary.accuracy)
+        + " (" + result.routing_summary.correct + "/" + result.routing_summary.total_labeled + ")"
+      );
+    }
+    target.append(make("p", summaryMeta.join(" · "), "muted"), resultTable(columns, rows));
+  } else if (mode === "deterministic") {
+    const meta = [(routes[result.pipeline] || result.pipeline) + " pipeline", result.num_questions + " questions"];
+    if (result.routing_summary) {
+      meta.push(
+        "Router accuracy: "
+        + formatPercent(result.routing_summary.accuracy)
+        + " (" + result.routing_summary.correct + "/" + result.routing_summary.total_labeled + ")"
+      );
+    }
     target.append(
-      make("p", result.total_test_cases + " questions · " + result.report, "muted"),
-      resultTable(["Strategy", "Avg. latency", "Avg. chunks", "Reference overlap", "Errors"],
-        Object.entries(result.summary).map(([route, score]) => [
-          routes[route] || route, score.avg_retrieval_time_ms + " ms", score.avg_chunks_retrieved,
-          (score.avg_ground_truth_overlap * 100).toFixed(1) + "%", score.error_count,
-        ])
-      )
+      make("p", meta.join(" · "), "muted"),
+      resultTable(["Metric", "Score"], Object.entries(result.aggregate).map(([name, value]) => [
+        metricName(name),
+        typeof value === "number" ? value.toFixed(3) : (result.generate_answers ? "N/A" : "Answers disabled"),
+      ]))
     );
   } else if (mode === "ragas") {
     if (result.warning) target.append(make("p", result.warning, "field-status"));
@@ -535,8 +573,8 @@ async function runEvaluation(event) {
     return;
   }
   const mode = $("evaluation-mode").value;
-  const generateAnswers = mode === "benchmark" && $("generate-answers").checked;
-  if ((mode !== "benchmark" || generateAnswers) && !state.keyConfigured && !options.apiKey) {
+  const generateAnswers = (mode === "benchmark" || mode === "deterministic") && $("generate-answers").checked;
+  if ((mode === "ragas" || mode === "comparison" || generateAnswers) && !state.keyConfigured && !options.apiKey) {
     status("evaluation-status", "Add a Groq API key in Settings.", true);
     openSettings();
     return;
@@ -628,6 +666,31 @@ $("question").addEventListener("keydown", (event) => {
 
 $("evaluation-mode").addEventListener("change", updateEvaluationMode);
 $("evaluation-form").addEventListener("submit", runEvaluation);
+$("generate-ground-truth").addEventListener("click", async () => {
+  if (state.busy) return;
+  if (!state.files.length) {
+    status("evaluation-status", "Index a document first.", true);
+    showLibrary();
+    return;
+  }
+  setBusy(true);
+  status("evaluation-status", "Generating deterministic ground truth…");
+  try {
+    const data = await api("/evaluation/generate", "POST", { max_per_category: 3 });
+    $("test-cases").value = JSON.stringify(data.cases, null, 2);
+    const breakdown = Object.entries(data.counts || {})
+      .map(([cat, count]) => count + " " + (routes[cat] || cat))
+      .join(", ");
+    status(
+      "evaluation-status",
+      "Generated " + data.total + " deterministic cases" + (breakdown ? " (" + breakdown + ")." : ".")
+    );
+  } catch (error) {
+    status("evaluation-status", error.message, true);
+  } finally {
+    setBusy(false);
+  }
+});
 $("sample-cases").addEventListener("click", async () => {
   try {
     $("test-cases").value = JSON.stringify(await api("/evaluation/sample"), null, 2);

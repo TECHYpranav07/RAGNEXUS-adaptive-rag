@@ -12,6 +12,8 @@ from langchain_community.vectorstores import FAISS
 from embeddings.embedding_manager import create_faiss_index
 from evaluation.benchmark_suite import FourWayBenchmarkRunner
 from evaluation.comparison import run_comparison
+from evaluation.dataset import generate_deterministic_ground_truth_dataset
+from evaluation.metrics import EvaluationMetrics
 from evaluation.ragas_evaluator import evaluate_rag
 from ingestion.chunker import create_chunks
 from ingestion.file_parser import parse_file
@@ -40,16 +42,23 @@ class Corpus:
         self.semantic = SemanticRetriever(self.index)
         self.hybrid = HybridRetriever(semantic_retriever=self.semantic, keyword_retriever=self.keyword)
 
-    def answer(self, query, llm, *, include_steps=False, on_progress=None):
+    def generate_ground_truth(self, max_per_category: int = 3) -> list[dict]:
+        return generate_deterministic_ground_truth_dataset(
+            self.pageindex.documents,
+            structure_index=self.pageindex.structure_index,
+            max_per_category=max_per_category,
+        )
+
+    def answer(self, query, llm, *, include_steps=False, on_progress=None, record_memory=True):
         if include_steps:
-            return self.compare_routes(query, llm, on_progress)
+            return self.compare_routes(query, llm, on_progress, record_memory=record_memory)
         return run_adaptive_rag(
             query, semantic_retriever=self.semantic, keyword_retriever=self.keyword,
             pageindex_retriever=self.pageindex, hybrid_retriever=self.hybrid, llm=llm,
-            include_steps=include_steps,
+            include_steps=include_steps, record_memory=record_memory,
         )
 
-    def compare_routes(self, query, llm, on_progress):
+    def compare_routes(self, query, llm, on_progress, *, record_memory=True):
         # Share the exact same ranked hits with hybrid fusion and the routed graph.
         def cached(retriever):
             return SimpleNamespace(retrieve=lru_cache(maxsize=3)(retriever.retrieve))
@@ -96,7 +105,7 @@ class Corpus:
         result = run_adaptive_rag(
             query, semantic_retriever=vector, keyword_retriever=keyword,
             pageindex_retriever=self.pageindex, hybrid_retriever=hybrid, llm=llm,
-            include_steps=True, on_step=observe,
+            include_steps=True, on_step=observe, record_memory=record_memory,
         )
         result["attempts"] = attempts
         return result
@@ -204,13 +213,83 @@ def evaluate(corpus, mode, pipeline, top_k, cases, llm):
         return result
 
     retrievers = {"vector": corpus.semantic, "bm25": corpus.keyword, "pageindex": corpus.pageindex}
+
+    if mode == "deterministic":
+        per_question = []
+        routing_records = []
+        for case in cases:
+            question = case["question"]
+            state = None
+            if pipeline == "hybrid":
+                hits, _ = corpus.hybrid.retrieve(question, top_k, top_k, top_k_final=top_k)
+            elif pipeline == "adaptive":
+                state = corpus.answer(question, llm, record_memory=False)
+                hits = state.get("retrieved_chunks", [])
+            else:
+                hits = retrievers[pipeline].retrieve(question, top_k=top_k)
+
+            documents = [hit["document"] for hit in hits if "document" in hit]
+            answer = ""
+            if llm is not None and documents:
+                if pipeline == "adaptive" and state is not None:
+                    answer = state.get("answer", "") if state.get("generation_outcome") != "error" else ""
+                else:
+                    answer = generate_answer(question, documents, llm)[0]
+
+            reference = case.get("reference_answer") or case.get("ground_truth", "")
+            scored = EvaluationMetrics.evaluate_case(
+                question=question,
+                retrieved_chunks=hits,
+                generated_answer=answer,
+                reference_answer=reference,
+                expected_chunk_ids=case.get("expected_chunk_ids"),
+                expected_pages=case.get("expected_pages"),
+                expected_terms=case.get("expected_terms"),
+                k=None if pipeline == "adaptive" else top_k,
+            )
+
+            expected_strategy = case.get("expected_strategy") or (
+                case.get("category") if case.get("category") in ("vector", "bm25", "pageindex", "hybrid") else None
+            )
+            if pipeline == "adaptive" and state is not None:
+                tried = state.get("tried_strategies") or []
+                routed = tried[0] if tried else (state.get("retrieval_strategy") or state.get("strategy"))
+                scored["routed_strategy"] = routed
+                scored["final_strategy"] = state.get("retrieval_strategy") or state.get("strategy")
+                if expected_strategy:
+                    is_correct = routed == expected_strategy
+                    scored["expected_strategy"] = expected_strategy
+                    scored["route_correct"] = is_correct
+                    routing_records.append(is_correct)
+
+            per_question.append(scored)
+
+        routing_summary = None
+        if routing_records:
+            correct_cnt = sum(1 for ok in routing_records if ok)
+            routing_summary = {
+                "total_labeled": len(routing_records),
+                "correct": correct_cnt,
+                "accuracy": round(correct_cnt / len(routing_records), 4),
+            }
+
+        return {
+            "mode": "deterministic",
+            "pipeline": pipeline,
+            "num_questions": len(cases),
+            "generate_answers": llm is not None,
+            "aggregate": EvaluationMetrics.aggregate(per_question),
+            "routing_summary": routing_summary,
+            "per_question": per_question,
+        }
+
     records = []
     for case in cases:
         question = case["question"]
         if mode == "comparison" or pipeline == "hybrid":
             hits, _ = corpus.hybrid.retrieve(question, top_k, top_k, top_k_final=top_k)
         elif pipeline == "adaptive":
-            state = corpus.answer(question, llm)
+            state = corpus.answer(question, llm, record_memory=False)
             hits = state.get("retrieved_chunks", [])
         else:
             hits = retrievers[pipeline].retrieve(question, top_k=top_k)
