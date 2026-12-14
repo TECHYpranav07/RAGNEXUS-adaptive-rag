@@ -31,6 +31,7 @@ markdown = MarkdownIt("commonmark", {"html": False}).enable("table").disable("im
 workspaces: dict[str, Workspace] = {}
 workspaces_lock = Lock()
 cookie_name = "ragnexus_workspace"
+header_name = "X-Workspace-Token"
 
 
 class ModelOptions(BaseModel):
@@ -73,8 +74,16 @@ class Evaluation(ModelOptions):
     cases: list[TestCase] = Field(min_length=1, max_length=100)
 
 
-def workspace_for(request: Request) -> Workspace:
-    workspace = workspaces.get(request.cookies.get(cookie_name, ""))
+def _request_token(request: Request, allow_query: bool = False) -> str:
+    return (
+        request.headers.get(header_name, "").strip()
+        or request.cookies.get(cookie_name, "").strip()
+        or (request.query_params.get("token", "").strip() if allow_query else "")
+    )
+
+
+def workspace_for(request: Request, allow_query: bool = False) -> Workspace:
+    workspace = workspaces.get(_request_token(request, allow_query=allow_query))
     if workspace is None:
         raise HTTPException(409, "Reload the page to start a workspace.")
     return workspace
@@ -106,16 +115,24 @@ def require_llm(settings: ModelOptions):
 @router.get("/workspace")
 def get_workspace(request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    token = request.cookies.get(cookie_name, "")
+    token = _request_token(request)
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     with workspaces_lock:
         workspace = workspaces.get(token)
         if workspace is None:
             token = secrets.token_urlsafe(32)
             workspace = workspaces[token] = Workspace()
-            response.set_cookie(cookie_name, token, httponly=True, samesite="strict")
+        response.set_cookie(
+            cookie_name,
+            token,
+            httponly=True,
+            samesite="none" if is_https else "lax",
+            secure=is_https,
+        )
     with workspace.lock:
         return {
             **snapshot(workspace),
+            "workspace_token": token,
             "key_configured": bool(GROQ_API_KEY),
             "models": GROQ_MODELS,
             "default_model": DEFAULT_GROQ_MODEL,
@@ -198,7 +215,7 @@ def clear_chat(request: Request) -> dict:
 
 @router.get("/chat/export")
 def export_chat(request: Request) -> PlainTextResponse:
-    workspace = workspace_for(request)
+    workspace = workspace_for(request, allow_query=True)
     with workspace.lock:
         return PlainTextResponse(
             export_chat_to_markdown(workspace.messages),

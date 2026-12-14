@@ -40,7 +40,7 @@ GROQ_MODELS: dict[str, str] = {
     "Mixtral 8x7B": "mixtral-8x7b-32768",
     "Allam 2 7B": "allam-2-7b",
 }
-DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-120b"
+DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-20b"
 
 
 def get_available_groq_models(api_key: str = "") -> dict[str, str]:
@@ -109,3 +109,27 @@ You MUST follow these rules strictly:
 
 # --- Evaluation ---
 SAMPLE_EVAL_PATH: str = "data/sample/sample_qa.json"
+
+# --- Web / CORS ---
+_DEFAULT_CORS_ORIGINS: list[str] = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+]
+_extra_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+CORS_ORIGINS: list[str] = list(dict.fromkeys([*_DEFAULT_CORS_ORIGINS, *_extra_origins]))
+_DEFAULT_CORS_ORIGIN_REGEX = (
+    r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
+)
+CORS_ORIGIN_REGEX: str | None = (
+    os.getenv("CORS_ORIGIN_REGEX", "").strip() or _DEFAULT_CORS_ORIGIN_REGEX
+)
