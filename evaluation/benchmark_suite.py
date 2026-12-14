@@ -18,7 +18,6 @@ import os
 import time
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
-import pandas as pd
 from langchain_core.documents import Document
 
 from evaluation.metrics import EvaluationMetrics
@@ -334,6 +333,7 @@ class FourWayBenchmarkRunner:
                 row["Faithfulness"] = stats.get("avg_faithfulness")
             rows.append(row)
 
+        import pandas as pd
         return pd.DataFrame(rows)
 
     @staticmethod

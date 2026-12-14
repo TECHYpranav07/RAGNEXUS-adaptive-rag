@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 from pathlib import Path
 from threading import Lock
@@ -31,6 +32,7 @@ markdown = MarkdownIt("commonmark", {"html": False}).enable("table").disable("im
 workspaces: dict[str, Workspace] = {}
 workspaces_lock = Lock()
 cookie_name = "ragnexus_workspace"
+COMPACT = os.getenv("RAGNEXUS_COMPACT") == "1"
 header_name = "X-Workspace-Token"
 
 
@@ -158,8 +160,9 @@ def upload_documents(
     workspace = workspace_for(request)
     if chunk_overlap >= chunk_size:
         raise HTTPException(400, "Chunk overlap must be smaller than chunk size.")
-    if sum(file.size or 0 for file in files) > 200 * 1024 * 1024:
-        raise HTTPException(413, "Choose documents totaling 200 MB or less.")
+    limit = 5 if COMPACT else 200
+    if sum(file.size or 0 for file in files) > limit * 1024 * 1024:
+        raise HTTPException(413, f"Choose documents totaling {limit} MB or less.")
 
     last_stage = "parse"
 
@@ -244,7 +247,7 @@ def ask(request: Request, question: Question) -> dict:
             workspace.query_progress = (str(question.progress_id), update)
 
         try:
-            result = corpus.answer(query, llm, include_steps=True, on_progress=progress)
+            result = corpus.answer(query, llm, include_steps=True, on_progress=progress, record_memory=not COMPACT)
         except Exception as error:
             logger.exception("Answer generation failed")
             raise HTTPException(
@@ -287,7 +290,7 @@ def record_feedback(request: Request, message_id: str, feedback: Feedback) -> di
             raise HTTPException(404, "This answer is no longer in the conversation.")
         if message["feedback"] is not None:
             raise HTTPException(409, "Feedback has already been recorded for this answer.")
-        if not default_learning_memory.record_user_feedback(message["query"], is_positive=feedback.positive):
+        if not COMPACT and not default_learning_memory.record_user_feedback(message["query"], is_positive=feedback.positive):
             raise HTTPException(409, "This answer has no recorded route to update.")
         message["feedback"] = "positive" if feedback.positive else "negative"
         return {"feedback": message["feedback"]}
@@ -327,6 +330,8 @@ def generate_ground_truth(
 
 @router.post("/evaluation")
 def run_evaluation(request: Request, settings: Evaluation) -> dict:
+    if COMPACT and settings.mode in ("ragas", "comparison"):
+        raise HTTPException(400, "Use benchmark or deterministic evaluation on this free server.")
     workspace = workspace_for(request)
     with workspace.lock:
         corpus = require_corpus(workspace)

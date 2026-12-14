@@ -11,10 +11,8 @@ from langchain_community.vectorstores import FAISS
 
 from embeddings.embedding_manager import create_faiss_index
 from evaluation.benchmark_suite import FourWayBenchmarkRunner
-from evaluation.comparison import run_comparison
 from evaluation.dataset import generate_deterministic_ground_truth_dataset
 from evaluation.metrics import EvaluationMetrics
-from evaluation.ragas_evaluator import evaluate_rag
 from ingestion.chunker import create_chunks
 from ingestion.file_parser import parse_file
 from ingestion.structure_extractor import extract_document_structure
@@ -289,6 +287,8 @@ def evaluate(corpus, mode, pipeline, top_k, cases, llm):
             "per_question": per_question,
         }
 
+    from evaluation.comparison import run_comparison
+    from evaluation.ragas_evaluator import evaluate_rag
     records = []
     for case in cases:
         question = case["question"]

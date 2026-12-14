@@ -25,6 +25,13 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 app.include_router(router)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
 
 

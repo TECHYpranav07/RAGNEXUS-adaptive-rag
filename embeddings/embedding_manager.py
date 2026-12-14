@@ -6,16 +6,33 @@ to the project root unless an absolute path is supplied.
 """
 
 import os
+from functools import lru_cache
 from typing import List
 
 from langchain_core.documents import Document
 from langchain_community.vectorstores import FAISS
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_core.embeddings import Embeddings
 
 from config.settings import EMBEDDING_MODEL, FAISS_INDEX_PATH
 
 
-def get_embedding_model() -> HuggingFaceEmbeddings:
+class CompactBGE(Embeddings):
+    model_name = EMBEDDING_MODEL
+
+    def __init__(self):
+        from fastembed import TextEmbedding
+        self.encoder = TextEmbedding(model_name=self.model_name, threads=1,
+                                     cache_dir=os.path.abspath(".model-cache"))
+
+    def embed_documents(self, texts):
+        return [vector.tolist() for vector in self.encoder.embed(texts, batch_size=4)]
+
+    def embed_query(self, text):
+        return self.embed_documents([text])[0]
+
+
+@lru_cache(maxsize=1)
+def get_embedding_model() -> Embeddings:
     """Return a HuggingFace embedding model instance.
 
     Uses the model name defined in config.settings.EMBEDDING_MODEL
@@ -24,6 +41,9 @@ def get_embedding_model() -> HuggingFaceEmbeddings:
     Returns:
         A LangChain HuggingFaceEmbeddings instance ready for encoding.
     """
+    if os.getenv("RAGNEXUS_COMPACT") == "1":
+        return CompactBGE()
+    from langchain_huggingface import HuggingFaceEmbeddings
     embedding_model = HuggingFaceEmbeddings(
         model_name=EMBEDDING_MODEL,
         model_kwargs={"device": "cpu"},       # safe default; change to "cuda" if GPU available
