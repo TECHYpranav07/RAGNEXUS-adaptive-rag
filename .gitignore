@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+
+# Virtual Environment
+venv/
+env/
+.venv/
+
+# Environment Variables
+.env
+
+# Vector Store (large files)
+vector_store/*.faiss
+vector_store/*.pkl
+vector_store/index.faiss
+vector_store/index.pkl
+
+# Data uploads
+data/uploads/
+data/learning_memory.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing & Benchmarks
+.pytest_cache/
+data/benchmarks/*.json
+!data/benchmarks/.gitkeep
+
+# Streamlit
+.streamlit/secrets.toml
