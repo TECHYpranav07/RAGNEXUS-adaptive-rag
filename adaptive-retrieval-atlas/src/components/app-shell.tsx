@@ -17,6 +17,7 @@ import { StatusDot } from "@/components/dash/panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspace } from "@/lib/ragnexus/workspace";
+import { DEFAULT_BACKEND_URL } from "@/lib/ragnexus/api";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -32,7 +33,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { mode, files, chunks, options, models } = useWorkspace();
+  const { mode, files, chunks, options, models, baseUrl, connect, useDemo, connectionError } =
+    useWorkspace();
   const current = NAV.find((item) => item.to === pathname);
   const modelLabel =
     Object.entries(models).find(([, id]) => id === options.model)?.[0] ?? options.model;
@@ -42,7 +44,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       ? { tone: "good" as const, text: "Live backend" }
       : mode === "demo"
         ? { tone: "warn" as const, text: "Demo data" }
-        : { tone: "idle" as const, text: "Connecting…" };
+        : mode === "offline"
+          ? { tone: "warn" as const, text: "Disconnected" }
+          : { tone: "idle" as const, text: "Connecting…" };
 
   return (
     <div className="relative flex min-h-screen">
@@ -184,12 +188,37 @@ export function AppShell({ children }: { children: ReactNode }) {
           key={pathname}
           className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-6 duration-300 animate-in fade-in slide-in-from-bottom-2 md:px-6"
         >
-          {mode === "connecting" ? (
+          {mode === "offline" ? (
+            <section className="mb-6 space-y-3 rounded-xl border border-border bg-muted/30 p-6">
+              <h2 role="alert" className="font-semibold">
+                {connectionError}
+              </h2>
+              <p className="break-all text-sm text-muted-foreground">{baseUrl}</p>
+              <div className="flex flex-wrap gap-3">
+                <Button variant="brand" onClick={() => void connect(baseUrl)}>
+                  Retry connection
+                </Button>
+                {baseUrl !== DEFAULT_BACKEND_URL && (
+                  <Button variant="outline" onClick={() => void connect(DEFAULT_BACKEND_URL)}>
+                    Use default backend
+                  </Button>
+                )}
+                <Button variant="outline" onClick={useDemo}>
+                  Use demo data
+                </Button>
+              </div>
+            </section>
+          ) : null}
+          {mode === "offline" && pathname !== "/settings" ? null : mode === "connecting" ? (
             <div
               className="grid gap-4 md:grid-cols-4"
               aria-busy="true"
               aria-label="Loading workspace"
             >
+              <p role="status" className="text-sm text-muted-foreground md:col-span-4">
+                Connecting to your workspace… The server may take a minute to wake up. We’ll retry
+                automatically.
+              </p>
               {[0, 1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-36 rounded-2xl" />
               ))}

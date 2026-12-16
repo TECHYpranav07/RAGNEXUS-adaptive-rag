@@ -27,7 +27,7 @@ import type {
   WorkspaceSnapshot,
 } from "./types";
 
-export type Mode = "connecting" | "live" | "demo";
+export type Mode = "connecting" | "live" | "demo" | "offline";
 const URL_KEY = "ragnexus.backendUrl";
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const uid = () => {
@@ -57,6 +57,7 @@ const DEMO_CORPUS: Corpus = {
 
 interface WorkspaceValue extends Corpus {
   mode: Mode;
+  connectionError: string;
   baseUrl: string;
   keyConfigured: boolean;
   models: Record<string, string>;
@@ -102,6 +103,8 @@ const message = (error: unknown) =>
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<Mode>("connecting");
+  const [connectionError, setConnectionError] = useState("");
+  const connection = useRef(0);
   const [baseUrl, setBaseUrl] = useState(DEFAULT_BACKEND_URL);
   const [corpus, setCorpus] = useState<Corpus>(EMPTY);
   const [keyConfigured, setKeyConfigured] = useState(false);
@@ -115,6 +118,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   });
   const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
   const [asking, setAsking] = useState<WorkspaceValue["asking"]>(null);
+  const activeAsk = useRef<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluations, setEvaluations] = useState<EvaluationRun[]>([]);
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
@@ -125,10 +129,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const log = (kind: ActivityEvent["kind"], title: string, detail?: string) =>
     setActivity((events) =>
-      [
-        { id: uid(), kind, title, at: Date.now(), ...(detail ? { detail } : {}) },
-        ...events,
-      ].slice(0, 40),
+      [{ id: uid(), kind, title, at: Date.now(), ...(detail ? { detail } : {}) }, ...events].slice(
+        0,
+        40,
+      ),
     );
 
   const applySnapshot = (snapshot: WorkspaceSnapshot) =>
@@ -140,6 +144,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
 
   const loadDemo = () => {
+    connection.current++;
     setCorpus(DEMO_CORPUS);
     setKeyConfigured(false);
     setModels(DEMO_MODELS);
@@ -180,44 +185,82 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   };
 
   const connect = async (url: string) => {
+    const id = ++connection.current;
     const target = url.trim() || DEFAULT_BACKEND_URL;
+    setConnectionError("");
     setMode("connecting");
     setBaseUrl(target);
-    try {
-      const info = await createApi(target).workspace(AbortSignal.timeout(4000));
-      applySnapshot(info);
-      setKeyConfigured(Boolean(info.key_configured));
-      setModels(info.models ?? DEMO_MODELS);
-      setOptions((current) => ({
-        ...current,
-        model: info.default_model ?? current.model,
-        chunkSize: info.chunk_size ?? current.chunkSize,
-        chunkOverlap: info.chunk_overlap ?? current.chunkOverlap,
-        topK: info.top_k ?? current.topK,
-      }));
-      setEvaluations([]);
-      setActivity([]);
-      setMode("live");
-      log("connect", "Connected to RAGNEXUS backend", target);
-      window.localStorage.setItem(URL_KEY, target);
-      return true;
-    } catch {
-      loadDemo();
-      return false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (id !== connection.current) return false;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 30000);
+      try {
+        const info = await createApi(target).workspace(controller.signal);
+        if (id !== connection.current) return false;
+        if (!info.workspace_token || !Array.isArray(info.files)) {
+          throw new ApiError(400, "This address did not return a RAGNEXUS workspace.");
+        }
+        applySnapshot(info);
+        setKeyConfigured(Boolean(info.key_configured));
+        setModels(info.models ?? DEMO_MODELS);
+        setOptions((current) => ({
+          ...current,
+          model: info.default_model ?? current.model,
+          chunkSize: info.chunk_size ?? current.chunkSize,
+          chunkOverlap: info.chunk_overlap ?? current.chunkOverlap,
+          topK: info.top_k ?? current.topK,
+        }));
+        setEvaluations([]);
+        setActivity([]);
+        setMode("live");
+        log("connect", "Connected to RAGNEXUS backend", target);
+        try {
+          window.localStorage.setItem(URL_KEY, target);
+        } catch {
+          /* Storage is optional. */
+        }
+        return true;
+      } catch (error) {
+        if (id !== connection.current) return false;
+        if (attempt === 3 || (error instanceof ApiError && error.status < 500)) {
+          setConnectionError(
+            controller.signal.aborted ? "The server took too long to respond." : message(error),
+          );
+          setMode("offline");
+          return false;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000 * attempt));
+      } finally {
+        window.clearTimeout(timer);
+      }
     }
+    return false;
   };
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void connect(window.localStorage.getItem(URL_KEY) ?? DEFAULT_BACKEND_URL);
-    // Runs once on mount to pick live or demo mode.
+    let saved = "";
+    try {
+      saved = window.localStorage.getItem(URL_KEY) || "";
+    } catch {
+      /* Use the deployment URL. */
+    }
+    void connect(saved || DEFAULT_BACKEND_URL);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const poll = (read: () => Promise<void>) => {
-    const timer = setInterval(() => void read().catch(() => undefined), 300);
-    return () => clearInterval(timer);
+    let stopped = false;
+    const tick = async () => {
+      await read().catch(() => undefined);
+      if (!stopped) timer = window.setTimeout(tick, 300);
+    };
+    let timer = window.setTimeout(tick, 300);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   };
 
   const uploadDocuments = async (files: File[]) => {
@@ -288,7 +331,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const ask = async (question: string) => {
     const query = question.trim();
-    if (!query || asking) return false;
+    if (!query || activeAsk.current || (mode !== "live" && mode !== "demo")) return false;
     if (!corpus.files.length) {
       toast.error("Index a document first.");
       return false;
@@ -297,14 +340,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toast.error("Add a Groq API key in Settings to continue.");
       return false;
     }
+    const progressId = uid();
+    activeAsk.current = progressId;
     setAsking({ question: query, stage: "route" });
     try {
       let added: ChatMessage[];
       if (live) {
-        const progressId = uid();
         const stop = poll(async () => {
           const update = await api.chatProgress(progressId);
-          if (update.stage) setAsking({ question: query, stage: update.stage });
+          // A poll already in flight may finish after the answer or during the next turn.
+          const stage = update.stage;
+          if (activeAsk.current === progressId && stage) {
+            setAsking((current) => (current ? { ...current, stage } : null));
+          }
         });
         try {
           added = (
@@ -346,6 +394,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       log("alert", "Answer failed", message(error));
       return false;
     } finally {
+      activeAsk.current = null;
       setAsking(null);
     }
   };
@@ -432,6 +481,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const value: WorkspaceValue = {
     ...corpus,
     mode,
+    connectionError,
     baseUrl,
     keyConfigured,
     models,

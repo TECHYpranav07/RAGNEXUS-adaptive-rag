@@ -33,7 +33,12 @@ function getStoredToken(root: string): string | undefined {
   const cached = workspaceTokens.get(root);
   if (cached) return cached;
   if (typeof window !== "undefined") {
-    const stored = window.sessionStorage.getItem(TOKEN_STORAGE_PREFIX + root) ?? undefined;
+    let stored: string | null;
+    try {
+      stored = window.sessionStorage.getItem(TOKEN_STORAGE_PREFIX + root);
+    } catch {
+      return undefined;
+    }
     if (stored) {
       workspaceTokens.set(root, stored);
       return stored;
@@ -46,7 +51,11 @@ function setStoredToken(root: string, token: string | undefined): void {
   if (!token) return;
   workspaceTokens.set(root, token);
   if (typeof window !== "undefined") {
-    window.sessionStorage.setItem(TOKEN_STORAGE_PREFIX + root, token);
+    try {
+      window.sessionStorage.setItem(TOKEN_STORAGE_PREFIX + root, token);
+    } catch {
+      /* Keep the token in memory when storage is unavailable. */
+    }
   }
 }
 

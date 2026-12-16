@@ -76,7 +76,6 @@ function SettingsPage() {
     const ok = await connect(url);
     setConnecting(false);
     if (ok) toast.success("Connected to the RAGNEXUS backend");
-    else toast.error("The backend could not be reached. Showing demo data instead.");
   };
 
   const onSave = () => {
@@ -136,7 +135,9 @@ function SettingsPage() {
               ? "Connected — every number in the app comes from your backend."
               : mode === "demo"
                 ? "Not connected — the app is showing demonstration data."
-                : "Connecting…"}
+                : mode === "offline"
+                  ? "Connection failed. Check the address and reconnect."
+                  : "Connecting…"}
           </p>
           <details className="mt-4 rounded-xl border border-border bg-muted/30 p-4 text-sm">
             <summary className="cursor-pointer font-medium text-foreground">
