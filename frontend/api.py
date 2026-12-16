@@ -241,10 +241,22 @@ def ask(request: Request, question: Question) -> dict:
         raise HTTPException(400, "Enter a question first.")
     with workspace.lock:
         corpus = require_corpus(workspace)
+        # The lock serializes concurrent retries. Replay only the same submission,
+        # so intentionally asking identical text again still starts a new turn.
+        request_id = str(question.progress_id) if question.progress_id else None
+        if request_id:
+            for i in range(len(workspace.messages) - 1, 0, -1):
+                previous = workspace.messages[i]
+                if previous.get("request_id") != request_id:
+                    continue
+                if previous["query"] != query or previous["model"] != question.model:
+                    raise HTTPException(409, "This request ID belongs to a different question or model.")
+                return {"messages": workspace.messages[i - 1:i + 1]}
         llm = require_llm(question)
         started = perf_counter()
         def progress(update):
-            workspace.query_progress = (str(question.progress_id), update)
+            if request_id:
+                workspace.query_progress = (request_id, update)
 
         try:
             result = corpus.answer(query, llm, include_steps=True, on_progress=progress, record_memory=not COMPACT)
@@ -253,6 +265,8 @@ def ask(request: Request, question: Question) -> dict:
             raise HTTPException(
                 502, "The answer could not be generated. Check your Groq key and model in Settings."
             ) from error
+        finally:
+            workspace.query_progress = None
         answer = result.get("answer") or "No answer was returned."
         chunks = [
             {"text": chunk["document"].page_content, "metadata": chunk["document"].metadata}
@@ -262,6 +276,7 @@ def ask(request: Request, question: Question) -> dict:
             {"role": "user", "content": query},
             {
                 "id": secrets.token_urlsafe(12), "role": "assistant", "query": query,
+                "request_id": request_id,
                 "content": answer, "html": markdown.render(answer), "feedback": None,
                 "outcome": result.get("generation_outcome"),
                 "model": question.model,
