@@ -6,6 +6,7 @@ from typing import Any, Dict, Literal
 from langgraph.graph import StateGraph, START, END
 
 from workflow.state import RAGGraphState
+from utils.pages import targets_page
 from workflow.nodes import (
     route_node,
     retrieve_node,
@@ -27,7 +28,9 @@ def decide_after_grading(
 
     if grade == "relevant":
         return "generate"
-    elif retry_count < max_retries:
+    if state.get("retrieval_strategy") == "pageindex" and targets_page(state.get("original_query", "")):
+        return "fallback"
+    if retry_count < max_retries:
         return "rewrite_query"
     else:
         return "fallback"

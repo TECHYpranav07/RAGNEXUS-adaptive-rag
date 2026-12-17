@@ -181,3 +181,24 @@ class TestPageIndexRetriever:
 
         assert intro["chunk_indices"] == [0]
         assert results["chunk_indices"] == [1, 2]
+
+
+@pytest.mark.parametrize("query", [
+    "what info is on page number 3", "page no. 3", "pg. #3", "Page # 3",
+    "p. 3", "3rd page", "third page", "page number: 3", "last page",
+])
+def test_explicit_page_route(query, structured_documents):
+    from workflow.router import route_query_strategy
+    from workflow.nodes import grade_context_node
+    assert route_query_strategy(query)[0] == "pageindex"
+    hits = PageIndexRetriever(structured_documents).retrieve(query, top_k=5)
+    assert [h["document"].metadata["page_number"] for h in hits] == [3]
+    state = grade_context_node({"query": query, "retrieved_chunks": hits, "retrieval_strategy": "pageindex"})
+    assert state["context_grade"] == "relevant"
+
+
+def test_no_unrelated_page_fallback(structured_documents):
+    index = PageIndexRetriever(structured_documents)
+    assert index.retrieve("page number 99") == []
+    hits = index.retrieve("pages 1 through 3", top_k=3)
+    assert {h["document"].metadata["page_number"] for h in hits} == {1, 2, 3}

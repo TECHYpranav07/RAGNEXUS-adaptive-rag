@@ -22,6 +22,7 @@ from retrieval.hybrid_retriever import HybridRetriever
 from retrieval.keyword_retriever import KeywordRetriever
 from retrieval.pageindex_retriever import PageIndexRetriever
 from retrieval.semantic_retriever import SemanticRetriever
+from utils.pages import targets_page
 from workflow.graph import run_adaptive_rag
 
 
@@ -75,6 +76,8 @@ class Corpus:
             if node == "retrieve":
                 results = {}
                 for name, engine in engines.items():
+                    if name != state["retrieval_strategy"] and targets_page(query):
+                        continue
                     try:
                         if name == state["retrieval_strategy"]:
                             hits = state["retrieved_chunks"]

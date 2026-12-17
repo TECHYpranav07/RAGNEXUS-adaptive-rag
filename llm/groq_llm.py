@@ -158,6 +158,7 @@ Preserve units, dates and qualifications. Identify conflicts and missing details
 For broad summaries, make the scope of the available excerpts clear.
 After each factual claim or table row cite the supporting passage using its exact
 marker, e.g. [Chunk 2] or [Chunk 1] [Chunk 3]. Use only supplied numbers.
+For a page overview, summarize the supplied passages from the requested PDF page using the Page metadata. Distinguish different source files and cite the supporting chunks.
 The app displays filenames and pages. Omit bibliographies and repeated metadata.
 If no passage answers the question, reply exactly: Information not found in uploaded documents."""
         human_prompt = f"Document passages:\n{chat_passages}\n\nQuestion:\n{query}"

@@ -10,6 +10,7 @@ from langchain_core.documents import Document
 from workflow.state import RAGGraphState
 from workflow.router import route_query_strategy
 from utils.citation_formatter import format_citations
+from utils.pages import page_numbers, targets_page
 from llm.groq_llm import chat_context, format_context, generate_answer
 
 
@@ -147,10 +148,6 @@ def retrieve_node(state: RAGGraphState) -> RAGGraphState:
     }
 
 
-_EXPLICIT_PAGE_NUM_RE = re.compile(
-    r"\b(?:page|pg|p\.?)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)?\s+page\b",
-    re.IGNORECASE,
-)
 _EXPLICIT_ELEM_NUM_RE = re.compile(
     r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|table|figure|fig\.?|equation|eq\.?)\s*(\d+(?:\.\d+)*)\b"
     r"|\b(\d+(?:\.\d+)*)(?:st|nd|rd|th)?\s+(?:section|subsection|chapter|part)\b",
@@ -183,23 +180,15 @@ def _has_matching_structural_target(
     combined_text: str,
 ) -> Optional[str]:
     """Return a failure reason if an explicit numbered page/section/table target is missing."""
-    page_nums = {
-        int(m[0] or m[1])
-        for m in _EXPLICIT_PAGE_NUM_RE.findall(query)
-        if (m[0] or m[1])
-    }
+    page_nums = page_numbers(query)
     if page_nums:
         chunk_pages = {
             c["document"].metadata.get("page_number")
             for c in chunks
             if "document" in c and isinstance(c["document"].metadata.get("page_number"), int)
         }
-        text_match = any(
-            re.search(rf"\b(?:page|pg|p\.?)\s*{p}\b", combined_text)
-            for p in page_nums
-        )
-        if not (page_nums & chunk_pages) and not text_match:
-            return f"No retrieved chunks correspond to requested page(s) {sorted(page_nums)}."
+        if page_nums != chunk_pages:
+            return f"Retrieved evidence does not cover exactly the requested pages {sorted(page_nums)}."
 
     elem_nums = {
         (m[0] or m[1])
@@ -426,6 +415,9 @@ def generate_node(state: RAGGraphState) -> RAGGraphState:
         if outcome == "generated" and answer.strip().lower().rstrip(".") == "information not found in uploaded documents":
             outcome = "fallback"
         available = format_citations([c for c in chunks if "document" in c][:state["context_count"]])
+        if outcome == "fallback" and targets_page(query) and available:
+            answer = ("I found the requested page, but could not confirm an answer from its passages. "
+                      "Open the retrieval path to review the text.")
         cited = {}
 
         def resolve(match):
@@ -504,9 +496,13 @@ def fallback_node(state: RAGGraphState) -> RAGGraphState:
     trace = list(state.get("diagnostic_trace", []))
     trace.append(f"Fallback triggered: Maximum retries ({state.get('retry_count', 0)}) reached without sufficient context.")
 
+    answer = "Information not found in uploaded documents."
+    if targets_page(state.get("original_query", "")):
+        answer = ("Requested page information not found in uploaded documents. "
+                  "Check the PDF page number, try one page at a time, or check for scanned pages without readable text.")
     return {
         **state,
-        "answer": "Information not found in uploaded documents.",
+        "answer": answer,
         "generation_outcome": "fallback",
         "citations": [],
         "is_grounded": True,

@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 from langchain_core.documents import Document
 
+from utils.pages import page_numbers
 from ingestion.structure_extractor import extract_document_structure
 
 
@@ -104,37 +105,7 @@ class PageIndexRetriever:
 
     def _extract_page_references(self, query: str) -> Set[int]:
         """Extract explicit page numbers, ranges, and ordinals from query."""
-        pages: Set[int] = set()
-
-        # Page ranges: "pages 2-4", "pages 2 to 4", "pp. 2-4"
-        for start_s, end_s in re.findall(
-            r"\b(?:pages?|pp\.?)\s*(\d+)\s*(?:-|to|through|–|—)\s*(\d+)\b",
-            query,
-            re.IGNORECASE,
-        ):
-            start, end = int(start_s), int(end_s)
-            if 1 <= start <= end and (end - start) <= 50:
-                pages.update(range(start, end + 1))
-
-        # Standard explicit page refs: "page 3", "pg 4", "p. 4"
-        for m in re.findall(r"\b(?:page|pg|p\.?)\s*(\d+)\b", query, re.IGNORECASE):
-            pages.add(int(m))
-
-        # Reversed / numeric ordinal: "3 page", "2nd page"
-        for m in re.findall(r"\b(\d+)(?:st|nd|rd|th)?\s+page\b", query, re.IGNORECASE):
-            pages.add(int(m))
-
-        # Word ordinals: "first page", "opening page", "cover page"
-        for word in re.findall(
-            r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|opening|cover)\s+page\b",
-            query,
-            re.IGNORECASE,
-        ):
-            low = word.lower()
-            if low in ("opening", "cover"):
-                pages.add(1)
-            elif low in _ORDINAL_WORDS:
-                pages.add(int(_ORDINAL_WORDS[low]))
+        pages = page_numbers(query)
 
         # Last / final page
         if re.search(r"\b(?:last|final)\s+page\b", query, re.IGNORECASE):
@@ -310,6 +281,29 @@ class PageIndexRetriever:
             return []
 
         page_refs = self._extract_page_references(query)
+        if page_refs:
+            # Page metadata is a hard constraint. Never substitute unrelated chunks.
+            terms = _content_words(query)
+            matches = []
+            for doc in self.documents:
+                page = doc.metadata.get("page_number")
+                if page not in page_refs:
+                    continue
+                overlap = len(terms & _content_words(doc.page_content)) / max(1, len(terms))
+                matches.append((doc, page, round(0.6 + 0.2 * overlap, 4)))
+            matches.sort(key=lambda item: -item[2])
+            # Give each requested page a slot before filling with extra passages.
+            seen = set()
+            primary, extra = [], []
+            for doc, page, score in matches:
+                (extra if page in seen else primary).append((doc, score))
+                seen.add(page)
+            return [
+                {"document": doc, "score": score, "rank": rank,
+                 "retriever": "pageindex", "is_fallback": False}
+                for rank, (doc, score) in enumerate((primary + extra)[:top_k], 1)
+            ]
+
         sec_refs = self._extract_section_references(query)
         matched_sections = self._match_sections(query)
         fig_table_refs = self._extract_figure_table_references(query)
@@ -317,13 +311,6 @@ class PageIndexRetriever:
         query_words = _content_words(query) or set(re.findall(r"\w+", query.lower()))
 
         candidate_scores: Dict[int, float] = {}
-
-        # 1. Structural matching via explicit page references
-        if page_refs:
-            for idx, doc in enumerate(self.documents):
-                doc_page = doc.metadata.get("page_number", 0)
-                if doc_page in page_refs:
-                    candidate_scores[idx] = candidate_scores.get(idx, 0.0) + 0.90
 
         # 2. Structural matching via section numbers and headings
         for match in matched_sections:

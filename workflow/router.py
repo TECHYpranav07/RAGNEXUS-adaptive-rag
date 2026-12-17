@@ -15,12 +15,7 @@ from typing import Any, Dict, Optional, Tuple
 from workflow.learning_memory import default_learning_memory
 
 
-_PAGEINDEX_PAGE_PATTERNS = [
-    r"\b(?:page|pg|p\.?)\s*\d+\b",
-    r"\bpages?\s*\d+\s*(?:-|to|through|–|—)\s*\d+\b",
-    r"\bpp\.?\s*\d+\s*-\s*\d+\b",
-    r"\b(?:\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|opening|cover)\s+page\b",
-]
+from utils.pages import targets_page
 
 _PAGEINDEX_SECTION_PATTERNS = [
     r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|appendix)\s*(?:\d+(?:\.\d+)*|(?:i|ii|iii|iv|v|vi|vii|viii|ix|x)\b)",
@@ -148,7 +143,7 @@ def _route_by_heuristics(
 ) -> Tuple[str, str, float]:
     """Classify query intent deterministically across PageIndex, BM25, Hybrid, and Vector."""
     # 1. Structural cues -> PageIndex
-    for pattern in _PAGEINDEX_PAGE_PATTERNS + _PAGEINDEX_SECTION_PATTERNS + _PAGEINDEX_ELEMENT_PATTERNS:
+    for pattern in _PAGEINDEX_SECTION_PATTERNS + _PAGEINDEX_ELEMENT_PATTERNS:
         match = re.search(pattern, lower_q)
         if match:
             return (
@@ -301,6 +296,9 @@ def route_query_strategy(
         return "hybrid", "Empty query default", 0.5
 
     lower_q = clean_q.lower()
+
+    if targets_page(clean_q):
+        return "pageindex", "The question specifies a page. Search by page metadata.", 0.92
 
     # 0. Check Learned Experience Memory (Self-Improving fast-track)
     if use_memory:
