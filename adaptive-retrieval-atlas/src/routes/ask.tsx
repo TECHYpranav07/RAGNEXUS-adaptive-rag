@@ -237,6 +237,8 @@ function AnswerCard({ message }: { message: AssistantMessage }) {
   const metrics = message.metrics ?? {};
   const attempts = metrics.attempts ?? [];
   const last = attempts.at(-1);
+  const shown = STRATEGIES.filter((name) => last?.results?.[name]);
+  const pageOnly = shown.length === 1 && shown[0] === "pageindex";
   const confidence =
     attempts[0]?.confidence ?? metrics.path?.find((step) => step.node === "route")?.confidence;
   const citations = message.citations ?? [];
@@ -369,10 +371,12 @@ function AnswerCard({ message }: { message: AssistantMessage }) {
             </p>
           ))}
           <p className="text-xs text-muted-foreground">
-            Same question, all four retrievers — top passages from each:
+            {pageOnly
+              ? "Page lookup · Only passages from the requested pages were searched."
+              : "Compare ranks within each retriever. Scores use different scales."}
           </p>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {STRATEGIES.map((name) => {
+          <div className={cn("grid gap-3", shown.length > 1 && "md:grid-cols-2 xl:grid-cols-4")}>
+            {shown.map((name) => {
               const hits = last.results?.[name]?.hits ?? [];
               const selected = last.selected === name;
               return (
@@ -394,15 +398,21 @@ function AnswerCard({ message }: { message: AssistantMessage }) {
                   </div>
                   {hits.length ? (
                     <ol className="space-y-1.5">
-                      {hits.slice(0, 3).map((hit) => (
+                      {hits.slice(0, pageOnly ? hits.length : 3).map((hit) => (
                         <li
                           key={hit.rank}
                           className="text-[11px] leading-snug text-muted-foreground"
-                          title={hit.text}
                         >
                           <span className="font-mono text-foreground">#{hit.rank}</span> ·{" "}
-                          {hit.score.toFixed(3)}
-                          <span className="line-clamp-2">{hit.text}</span>
+                          Score {hit.score.toFixed(3)}
+                          <details className="mt-1 break-words">
+                            <summary className="cursor-pointer text-xs text-foreground hover:underline">
+                              {hit.page_number ? `Page ${hit.page_number} · ` : ""}
+                              {hit.source || "View passage"}
+                            </summary>
+                            <p className="whitespace-pre-wrap py-2 text-xs leading-relaxed">{hit.text}</p>
+                          </details>
+                          <span className="line-clamp-2 [details[open]+&]:hidden">{hit.text}</span>
                         </li>
                       ))}
                     </ol>
