@@ -121,7 +121,7 @@ class PageIndexRetriever:
 
         # Forward numeric: "section 3", "sec. 3.1", "subsection 2.2", "chapter 4"
         for m in re.findall(
-            r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|appendix)\s*([0-9]+(?:\.[0-9]+)*)\b",
+            r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|appendix)\s*(?:(?:number|no\.?|num\.?)\s*)?[:#]?\s*([0-9]+(?:\.[0-9]+)*)\b",
             query,
             re.IGNORECASE,
         ):
@@ -215,6 +215,9 @@ class PageIndexRetriever:
                         num_score = 1.0
                     elif any(sec_num_norm.startswith(f"{ref}.") for ref in sec_refs if ref != "__LAST__"):
                         num_score = 0.85
+
+                if sec_refs and not num_score:
+                    continue
 
                 # 2. Title phrase / token overlap match
                 text_score = 0.0

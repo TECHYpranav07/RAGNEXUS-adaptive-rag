@@ -261,3 +261,25 @@ class TestAdaptiveGraphExecution:
         )
         assert final_state["context_grade"] == "inadequate"
         assert "not found in uploaded documents" in final_state["answer"].lower()
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("Why does the model repeat words?", "vector"),
+    ("Can you explain ROUGE-1?", "vector"),
+    ('Please explain "coverage".', "vector"),
+    ("ROUGE-1", "bm25"),
+    ('Find "pointer-generator"', "bm25"),
+    ("coverage mechanism", "bm25"),
+    ("Compare ROUGE-1 and ROUGE-2", "hybrid"),
+    ("Explain the difference between copying and generating words", "hybrid"),
+    ("Baseline vs pointer-generator", "hybrid"),
+    ("Explain section number 3", "pageindex"),
+    ("What info is on pagenumber 3?", "pageindex"),
+    ("Why is coverage mentioned on page 4?", "pageindex"),
+])
+def test_explicit_routes_survive_retry(query, expected):
+    from workflow.nodes import route_node
+    assert route_query_strategy(query, use_memory=False)[0] == expected
+    retry = route_node({"query": "coverage", "original_query": query, "retry_count": 1,
+                        "tried_strategies": [expected], "record_memory": False})
+    assert retry["strategy"] == expected

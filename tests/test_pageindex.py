@@ -202,3 +202,9 @@ def test_no_unrelated_page_fallback(structured_documents):
     assert index.retrieve("page number 99") == []
     hits = index.retrieve("pages 1 through 3", top_k=3)
     assert {h["document"].metadata["page_number"] for h in hits} == {1, 2, 3}
+
+
+def test_section_number_alias(structured_documents):
+    index = PageIndexRetriever(structured_documents)
+    hits = index.retrieve("Explain section number 2")
+    assert {h["document"].metadata["page_number"] for h in hits} == {2}

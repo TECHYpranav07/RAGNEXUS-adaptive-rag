@@ -94,21 +94,34 @@ def _match_heading_in_corpus(
     return None
 
 
+def constrained_route(query: str) -> Optional[Tuple[str, str, float]]:
+    """Explicit user intent takes precedence over memory and retry escalation."""
+    q = query.strip().lower()
+    if targets_page(q) or re.search(r"\b(?:pages?|pagenumbers?|sections?|subsections?|chapters?)\b", q):
+        return "pageindex", "A page or section was requested. Search document structure.", 0.92
+    if any(re.search(pattern, q) for pattern in _PAGEINDEX_SECTION_PATTERNS + _PAGEINDEX_ELEMENT_PATTERNS):
+        return "pageindex", "Look up the requested document structure.", 0.92
+    if re.search(r"\b(?:compare|comparing|comparison|contrast|versus|vs|differences? between)\b", q):
+        return "hybrid", "Comparison needs both matching terms and related concepts.", 0.80
+    if re.search(r"\b(?:why|explain|describe|elaborate|clarify)\b", q):
+        return "vector", "An explanation was requested. Search for passages with similar meaning.", 0.83
+    if re.search(r"\band\s+(?:what|how|which|when|where)\b", q):
+        return "hybrid", "Multiple questions combine keyword and semantic search.", 0.80
+    if (re.search(r'"[^"]+"|“[^”]+”|(?<!\w)\x27[^\x27]+\x27(?!\w)', q)
+            or re.search(r"\b(?:find|locate|keyword|exact|verbatim|occurrences? of|mentions? of|search for)\b", q)
+            or re.search(r"\bwhere (?:is|does)\b.*\bmention(?:ed)?\b", q)):
+        return "bm25", "Look up the requested words or phrase using BM25.", 0.90
+    words = re.findall(r"[\w-]+", q)
+    if (1 <= len(words) <= 4 and words[0] not in _NON_BARE_STARTERS
+            and words[0] not in ("can", "could", "please", "list", "show", "give")
+            and not q.startswith(_CONCEPTUAL_STARTERS)
+            and not _THEMATIC_CUES_RE.search(q)):
+        return "bm25", "Short keyword lookup. Rank passages by matching document terms.", 0.84
+    return None
+
+
 def _is_hybrid_multifaceted(clean_q: str, lower_q: str) -> Optional[str]:
-    """Detect genuinely multi-faceted, comparative, or domain-scoped queries for Hybrid."""
-    # 1. Multi-part compound questions combining two distinct question intents
-    if re.search(r"\band\s+(?:what|how|why|which|when|where)\b", lower_q):
-        return "Multi-part query combining distinct reasoning and lookup intents suits Hybrid RRF"
-
-    # 2. Comparative queries with multiple entities, metrics, or constraints
-    if re.search(r"\b(?:compare|comparison|versus|vs\.?)\b", lower_q):
-        has_constraints = bool(
-            re.search(r"\b(?:and|on|with|using|in terms of|metrics?|scores?|accuracy|latency|speed|cost|performance)\b", lower_q)
-            or re.search(r"\b[A-Z]{2,6}\b|\b\d+(?:\.\d+)?\b", clean_q)
-        )
-        if has_constraints:
-            return "Comparative multi-entity query with constraints benefits from Hybrid RRF"
-
+    """Detect domain-scoped or complex queries for Hybrid."""
     # 3. Domain-scoped conceptual queries ("What is <concept> in <domain context>?")
     if not lower_q.startswith("what is the difference between") and not any(
         phrase in lower_q for phrase in _GENERIC_IN_PHRASES
@@ -142,16 +155,6 @@ def _route_by_heuristics(
     structure_index: Optional[Dict[str, Any]],
 ) -> Tuple[str, str, float]:
     """Classify query intent deterministically across PageIndex, BM25, Hybrid, and Vector."""
-    # 1. Structural cues -> PageIndex
-    for pattern in _PAGEINDEX_SECTION_PATTERNS + _PAGEINDEX_ELEMENT_PATTERNS:
-        match = re.search(pattern, lower_q)
-        if match:
-            return (
-                "pageindex",
-                f"The question refers to “{match.group()}”, a clue to look in the document structure.",
-                0.92,
-            )
-
     # Case-sensitive check for uppercase lettered sections like "Appendix A" or "Part B"
     letter_sec_match = re.search(
         r"\b(?:section|sec\.?|subsection|chapter|ch\.?|part|appendix)\s+[A-Z]\b",
@@ -175,30 +178,6 @@ def _route_by_heuristics(
         )
 
     # 2. Strong exact lexical / identifier cues -> BM25
-    if re.search(r'["\'].{2,}?["\']', clean_q):
-        return (
-            "bm25",
-            "Query contains exact quoted text suited for BM25 lexical matching",
-            0.90,
-        )
-
-    has_exact_directive = any(
-        lower_q.startswith(prefix)
-        for prefix in ("find exact", "keyword:", "exact:", "locate term", "contains:", "search term:")
-    ) or bool(
-        re.search(
-            r"\b(?:exact phrase|exact match|exact quote|verbatim|where does it mention|occurrences of|mentions of)\b",
-            lower_q,
-        )
-        or re.search(r"\bwhere is .{1,50} mentioned\b", lower_q)
-    )
-    if has_exact_directive:
-        return (
-            "bm25",
-            "Query uses an explicit exact-keyword or verbatim lookup directive",
-            0.88,
-        )
-
     has_technical_id = bool(
         re.search(r"\b[A-Za-z0-9]+_[A-Za-z0-9_]+\b", clean_q)
         or re.search(r"\b(?:[A-Za-z]+\d+(?:\.\d+)*|v\d+\.\d+|[A-Za-z]+-\d+(?:\.\d+)*)\b", clean_q)
@@ -216,16 +195,7 @@ def _route_by_heuristics(
     if hybrid_reason:
         return "hybrid", hybrid_reason, 0.80
 
-    # 4. Lookup / short keyword / acronym queries -> BM25
-    words = re.findall(r"[A-Za-z0-9_-]+", clean_q)
-    first_word = words[0].lower() if words else ""
-    if 1 <= len(words) <= 4 and first_word not in _NON_BARE_STARTERS:
-        return (
-            "bm25",
-            "Short bare keyword query is best resolved via sparse BM25 lexical ranking",
-            0.84,
-        )
-
+    # Factual lookups and acronyms
     exact_lookup_starters = (
         "how many", "how much", "what is the value", "what value",
         "what is the score", "what score", "what is the formula", "what formula",
@@ -297,8 +267,9 @@ def route_query_strategy(
 
     lower_q = clean_q.lower()
 
-    if targets_page(clean_q):
-        return "pageindex", "The question specifies a page. Search by page metadata.", 0.92
+    explicit = constrained_route(clean_q)
+    if explicit:
+        return explicit
 
     # 0. Check Learned Experience Memory (Self-Improving fast-track)
     if use_memory:

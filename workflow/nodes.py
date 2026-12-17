@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set
 from langchain_core.documents import Document
 
 from workflow.state import RAGGraphState
-from workflow.router import route_query_strategy
+from workflow.router import constrained_route, route_query_strategy
 from utils.citation_formatter import format_citations
 from utils.pages import page_numbers, targets_page
 from llm.groq_llm import chat_context, format_context, generate_answer
@@ -49,7 +49,8 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
     retry_count = state.get("retry_count", 0)
     tried = list(state.get("tried_strategies", []))
 
-    strategy, reason, conf = route_query_strategy(
+    constraint = constrained_route(state.get("original_query") or query)
+    strategy, reason, conf = constraint or route_query_strategy(
         query,
         use_memory=state.get("record_memory", True),
         pageindex_retriever=state.get("pageindex_retriever"),
@@ -57,7 +58,7 @@ def route_node(state: RAGGraphState) -> RAGGraphState:
     is_learned = "Learned" in reason or "🧠" in reason
 
     # On retries, escalate to an untried complementary retriever rather than repeating failure
-    if retry_count > 0 and strategy in tried:
+    if not constraint and retry_count > 0 and strategy in tried:
         for candidate in _ESCALATION_ORDER.get(strategy, []):
             if candidate not in tried and _is_strategy_configured(state, candidate):
                 reason = (
