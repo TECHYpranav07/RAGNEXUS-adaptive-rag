@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   CheckCircle2,
   CircleDashed,
+  Copy,
   FileText,
   Fingerprint,
   Library,
@@ -363,7 +364,7 @@ function DocumentsPage() {
               title="Embedding fingerprint"
               description={
                 preview.dimensions
-                  ? `First 40 of ${preview.dimensions} dimensions for three sample chunks`
+                  ? `First ${Math.min(40, preview.dimensions)} of ${preview.dimensions} dimensions · Open a sample below to inspect its values`
                   : "Dense vector preview"
               }
             />
@@ -371,12 +372,12 @@ function DocumentsPage() {
               <Heatmap
                 compact
                 signed
-                rows={preview.vectors.map((_, i) => `Chunk ${i + 1}`)}
+                rows={preview.vectors.map((_, i) => `Sample ${i + 1}`)}
                 columns={Array.from(
-                  { length: preview.vectors[0]?.length ?? 0 },
+                  { length: Math.min(40, preview.vectors[0]?.length ?? 0) },
                   (_, i) => `d${i + 1}`,
                 )}
-                values={preview.vectors}
+                values={preview.vectors.map((row) => row.slice(0, 40))}
                 format={(value) => value.toFixed(4)}
               />
             ) : (
@@ -396,7 +397,7 @@ function DocumentsPage() {
                 {preview.samples.map((sample, i) => (
                   <li key={i} className="rounded-xl border border-border bg-muted/30 p-3 text-xs">
                     <p className="mb-1 flex justify-between gap-2 text-muted-foreground">
-                      <span className="truncate text-foreground">{sample.source}</span>
+                      <span className="truncate text-foreground">Sample {i + 1} · {sample.source}</span>
                       {sample.page_number != null ? (
                         <span className="shrink-0">Page {sample.page_number}</span>
                       ) : null}
@@ -404,6 +405,13 @@ function DocumentsPage() {
                     <p className="line-clamp-3 leading-relaxed text-muted-foreground">
                       {sample.text}
                     </p>
+                    {preview.vectors?.[i]?.length ? (
+                      <EmbeddingValues
+                        values={preview.vectors[i]}
+                        dimensions={preview.dimensions}
+                        demo={mode === "demo"}
+                      />
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -413,6 +421,59 @@ function DocumentsPage() {
           </Panel>
         </div>
       </div>
+    </div>
+  );
+}
+
+function EmbeddingValues({
+  values,
+  dimensions,
+  demo,
+}: {
+  values: number[];
+  dimensions: number | undefined;
+  demo: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const partial = dimensions != null && values.length < dimensions;
+  const label = demo ? "Demo embedding" : partial ? "Embedding preview" : "Embedding";
+  async function copyValues() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(values));
+      toast.success(`Copied ${values.length} values as JSON`);
+    } catch {
+      toast.error("Clipboard unavailable. Select the values below to copy them.");
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-border pt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 text-left font-medium text-primary"
+        onClick={() => setOpen(!open)}
+      >
+        <span>{label} · {values.length}{partial ? ` of ${dimensions}` : ""} values</span>
+        <span>{open ? "Hide values" : "View values"}</span>
+      </button>
+      {open ? (
+        <>
+          <div className="my-2 flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">In dimension order, starting at d1</span>
+            <Button type="button" variant="outline" size="sm" onClick={copyValues}>
+              <Copy className="size-3" /> Copy JSON
+            </Button>
+          </div>
+          <pre tabIndex={0} className="max-h-48 select-text overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-3 font-mono text-xs leading-6 text-foreground">
+            [{values.join(", ")}]
+          </pre>
+        </>
+      ) : (
+        <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
+          [{values.slice(0, 4).map((v) => v.toFixed(6)).join(", ")}{values.length > 4 ? ", …" : ""}]
+        </p>
+      )}
     </div>
   );
 }
