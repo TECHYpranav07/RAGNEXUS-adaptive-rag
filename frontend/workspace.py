@@ -193,7 +193,7 @@ def index_documents(
     report("vector", files=len(indexed_files), chunks=len(chunks), preview=preview)
     index = create_faiss_index(chunks)
     preview = {**preview, "dimensions": index.index.d,
-               "vectors": [index.index.reconstruct(i)[:40].tolist() for i in sample_indices]}
+               "vectors": [index.index.reconstruct(i).tolist() for i in sample_indices]}
     report("bm25", files=len(indexed_files), chunks=len(chunks), preview=preview)
     keyword = KeywordRetriever(chunks)
     report("pageindex", files=len(indexed_files), chunks=len(chunks), preview=preview)
